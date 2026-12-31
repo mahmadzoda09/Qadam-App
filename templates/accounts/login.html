@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Вход · Qadam{% endblock %}
+{% block body_class %}auth-page{% endblock %}
+{% block content %}
+<section class="auth-card panel">
+  <div class="auth-logo"><span class="brand-mark" aria-hidden="true"><svg><use href="#i-logo"/></svg></span></div>
+  <h1 class="auth-title">С возвращением</h1>
+  <p class="muted">Войдите, чтобы продолжить отслеживать привычки.</p>
+  <form method="post" class="auth-form" novalidate>
+    {% csrf_token %}
+    {% include "accounts/_form_fields.html" %}
+    <input type="hidden" name="next" value="{{ next }}">
+    <button type="submit" class="btn btn-primary btn-block">Войти</button>
+  </form>
+  <p class="auth-switch muted">Нет аккаунта? <a href="{% url 'accounts:register' %}">Зарегистрироваться</a></p>
+</section>
+{% endblock %}

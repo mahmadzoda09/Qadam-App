@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}Отчёт · {{ label }} · Qadam{% endblock %}
+{% block content %}
+<section class="month-header" aria-label="Месяц">
+  <div class="month-nav">
+    <a class="btn btn-icon no-print" href="{{ prev_url }}" aria-label="Предыдущий месяц"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></a>
+    <h1 class="month-title">Отчёт · {{ label }}</h1>
+    <a class="btn btn-icon no-print" href="{{ next_url }}" aria-label="Следующий месяц"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></a>
+  </div>
+  <div class="month-actions no-print">
+    <a class="btn btn-outline" href="{% url 'tracker:month_detail' month.year month.month %}">Открыть трекер</a>
+    <a class="btn btn-outline" href="{{ csv_url }}"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>Скачать CSV</a>
+    <button type="button" class="btn btn-primary" id="print-report"><svg class="icon" aria-hidden="true"><use href="#i-print"/></svg>Печать / PDF</button>
+  </div>
+</section>
+
+{% if not stats.habit_count %}
+  <div class="panel empty-card">
+    <p>В этом месяце нет привычек — отчёт пока пуст.</p>
+    <a class="btn btn-primary" href="{% url 'tracker:month_detail' month.year month.month %}">Добавить привычки</a>
+  </div>
+{% else %}
+  <div class="summary-row">
+    <div class="panel kpi">
+      <span class="kpi-label">Общий прогресс</span>
+      <span class="kpi-value">{{ stats.overall_percent|floatformat:0 }}%</span>
+      {% if delta is not None %}
+        <span class="kpi-delta {% if delta >= 0 %}up{% else %}down{% endif %}">
+          {% if delta >= 0 %}▲ +{% else %}▼ {% endif %}{{ delta|floatformat:1 }} п.п. к прошлому месяцу
+        </span>
+      {% else %}
+        <span class="kpi-delta muted">нет данных за прошлый месяц</span>
+      {% endif %}
+    </div>
+    <div class="panel kpi">
+      <span class="kpi-label">Отметок</span>
+      <span class="kpi-value">{{ stats.overall_done }}<small> / {{ stats.overall_possible }}</small></span>
+      <span class="kpi-delta muted">учтено дней: {{ stats.counted_days }} из {{ stats.days_in_month }}</span>
+    </div>
+    {% if best_habit %}
+    <div class="panel kpi">
+      <span class="kpi-label">Лучшая привычка</span>
+      <span class="kpi-text">{{ best_habit.emoji }} {{ best_habit.name }}</span>
+      <span class="kpi-delta up">{{ best_habit.percent|floatformat:0 }}%</span>
+    </div>
+    {% endif %}
+    {% if worst_habit %}
+    <div class="panel kpi">
+      <span class="kpi-label">Требует внимания</span>
+      <span class="kpi-text">{{ worst_habit.emoji }} {{ worst_habit.name }}</span>
+      <span class="kpi-delta down">{{ worst_habit.percent|floatformat:0 }}%</span>
+    </div>
+    {% endif %}
+    {% if best_day %}
+    <div class="panel kpi">
+      <span class="kpi-label">Лучший день</span>
+      <span class="kpi-text">{{ best_day.label }}</span>
+      <span class="kpi-delta muted">{{ best_day.done }} из {{ stats.habit_count }} привычек</span>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="report-charts">
+    <section class="panel chart-panel">
+      <h2 class="panel-title">Динамика за 6 месяцев</h2>
+      <div class="chart-box chart-box-area"><canvas id="trend-chart" role="img" aria-label="Процент выполнения по месяцам"></canvas></div>
+    </section>
+    <section class="panel chart-panel">
+      <h2 class="panel-title">По дням недели</h2>
+      <div class="chart-box chart-box-area"><canvas id="weekday-chart" role="img" aria-label="Процент выполнения по дням недели"></canvas></div>
+    </section>
+    <section class="panel chart-panel">
+      <h2 class="panel-title">Выполнено по дням</h2>
+      <div class="chart-box chart-box-area"><canvas id="daily-chart" role="img" aria-label="Выполненные привычки по дням"></canvas></div>
+    </section>
+  </div>
+
+  <section class="panel report-table-panel">
+    <h2 class="panel-title">Привычки</h2>
+    <div class="table-scroll">
+      <table class="report-table">
+        <thead>
+          <tr>
+            <th scope="col">Привычка</th>
+            <th scope="col">%</th>
+            <th scope="col" class="col-bar">Прогресс</th>
+            <th scope="col">Дней</th>
+            <th scope="col" title="Текущая серия">Серия</th>
+            <th scope="col" title="Лучшая серия">Рекорд</th>
+            {% for t in trend %}<th scope="col" class="col-hist" title="{{ t.label }}">{{ t.short }}</th>{% endfor %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for h in habits %}
+            <tr>
+              <td class="report-name"><a href="{% url 'tracker:habit_detail' h.id %}">{{ h.emoji }} {{ h.name }}</a></td>
+              <td class="pct-value">{{ h.percent|floatformat:0 }}%</td>
+              <td class="col-bar"><div class="bar-track"><div class="bar-fill" style="width: {{ h.percent|stringformat:'s' }}%"></div></div></td>
+              <td>{{ h.done }}/{{ h.possible }}</td>
+              <td>{{ h.current_streak }}</td>
+              <td>{{ h.best_streak }}</td>
+              {% for v in h.history %}
+                <td class="col-hist">
+                  {% if v is None %}<span class="muted">—</span>
+                  {% else %}<span class="heat" style="--p: {{ v|stringformat:'s' }}">{{ v|floatformat:0 }}</span>{% endif %}
+                </td>
+              {% endfor %}
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="muted small">«Серия» — текущая серия, «Рекорд» — лучшая серия (дней подряд). Колонки месяцев — % выполнения той же привычки (по названию).</p>
+  </section>
+{% endif %}
+
+{{ chart_data|json_script:"report-data" }}
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<script src="{% static 'js/report.js' %}"></script>
+{% endblock %}

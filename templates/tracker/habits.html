@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Привычки · {{ label }} · Qadam{% endblock %}
+{% block content %}
+<section class="month-header" aria-label="Месяц">
+  <div class="month-nav">
+    <a class="btn btn-icon" href="{{ prev_url }}" aria-label="Предыдущий месяц"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></a>
+    <h1 class="month-title">Привычки · {{ label }}</h1>
+    <a class="btn btn-icon" href="{{ next_url }}" aria-label="Следующий месяц"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></a>
+  </div>
+  <div class="month-actions">
+    <a class="btn btn-outline" href="{% url 'tracker:month_detail' month.year month.month %}">Открыть трекер</a>
+    <a class="btn btn-outline" href="{% url 'tracker:report' month.year month.month %}">Отчёт за месяц</a>
+  </div>
+</section>
+
+{% if cards %}
+  <div class="summary-row">
+    <div class="panel kpi"><span class="kpi-label">Привычек</span><span class="kpi-value">{{ stats.habit_count }}</span></div>
+    <div class="panel kpi"><span class="kpi-label">Общий прогресс</span><span class="kpi-value">{{ stats.overall_percent|floatformat:0 }}%</span></div>
+    <div class="panel kpi"><span class="kpi-label">Отметок</span><span class="kpi-value">{{ stats.overall_done }}<small> / {{ stats.overall_possible }}</small></span></div>
+  </div>
+
+  <ul class="habit-cards">
+    {% for card in cards %}
+      <li class="panel habit-card" style="--hc: {{ card.color }}">
+        <div class="habit-card-head">
+          <span class="habit-card-emoji" aria-hidden="true">{{ card.habit.emoji|default:"•" }}</span>
+          <h2 class="habit-card-name">
+            <a href="{% url 'tracker:habit_detail' card.habit.id %}">{{ card.habit.name }}</a>
+          </h2>
+          <span class="chip" title="Место по проценту выполнения">#{{ card.rank }}</span>
+        </div>
+        <div class="habit-card-percent">
+          <span>{{ card.percent|floatformat:0 }}%</span>
+          <small class="muted">{{ card.done }} из {{ card.possible }} дн.</small>
+        </div>
+        <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width: {{ card.percent|stringformat:'s' }}%"></div></div>
+        <div class="habit-card-streaks">
+          <span>Текущая серия: <b>{{ card.current_streak }}</b></span>
+          <span>Рекорд: <b>{{ card.best_streak }}</b></span>
+        </div>
+        <div class="day-strip" aria-label="Дни месяца">
+          {% for d in card.strip %}
+            <span class="day-dot{% if d.done %} is-done{% endif %}{% if d.future %} is-future{% endif %}"
+                  style="--c: {{ d.color }}" title="{{ d.day }}{% if d.done %} ✓{% endif %}"></span>
+          {% endfor %}
+        </div>
+        <a class="habit-card-link" href="{% url 'tracker:habit_detail' card.habit.id %}">Подробнее →</a>
+      </li>
+    {% endfor %}
+  </ul>
+{% else %}
+  <div class="panel empty-card">
+    <p>В этом месяце пока нет привычек.</p>
+    <a class="btn btn-primary" href="{% url 'tracker:month_detail' month.year month.month %}">Добавить в трекере</a>
+  </div>
+{% endif %}
+{% endblock %}

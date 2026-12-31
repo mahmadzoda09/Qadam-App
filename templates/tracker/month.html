@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}{{ label }} · Qadam{% endblock %}
+{% block content %}
+<div class="tracker">
+
+  <!-- A) Header -->
+  <section class="month-header" aria-label="Месяц">
+    <div class="month-nav">
+      <a class="btn btn-icon" href="{{ prev_url }}" aria-label="Предыдущий месяц" title="Предыдущий месяц"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></a>
+      <h1 class="month-title">{{ label }}</h1>
+      <a class="btn btn-icon" href="{{ next_url }}" aria-label="Следующий месяц" title="Следующий месяц"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></a>
+    </div>
+    <div class="month-actions">
+      <span class="today-chip">Сегодня: <b>{{ today_label }}</b></span>
+      <button type="button" class="btn btn-outline" id="copy-habits"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>Скопировать привычки из прошлого месяца</button>
+    </div>
+  </section>
+
+  <div class="layout">
+
+    <!-- B) Dashboard -->
+    <section class="dashboard" aria-label="Статистика по дням">
+      <div class="panel chart-panel donut-panel">
+        <div class="panel-head">
+          <h2 class="panel-title">Общий прогресс</h2>
+          <span class="muted small">до сегодня</span>
+        </div>
+        <div class="donut-box">
+          <canvas id="donut-chart" role="img" aria-label="Общий процент выполнения"></canvas>
+          <div class="donut-center"><span id="donut-value">0%</span><small>за месяц</small></div>
+        </div>
+        <p class="donut-caption" id="donut-caption"></p>
+      </div>
+      <div class="panel chart-panel chart-panel-bars">
+        <div class="panel-head">
+          <h2 class="panel-title">Выполнено по дням</h2>
+          <span class="muted small" id="bars-caption"></span>
+        </div>
+        <div class="chart-box chart-box-bars"><canvas id="bar-chart" role="img" aria-label="Количество выполненных привычек по дням"></canvas></div>
+        <div class="week-bars" id="week-bars"></div>
+      </div>
+      <div class="panel chart-panel chart-panel-area">
+        <div class="panel-head">
+          <h2 class="panel-title">Прогресс месяца</h2>
+          <span class="muted small">накопительный %</span>
+        </div>
+        <div class="chart-box chart-box-area"><canvas id="area-chart" role="img" aria-label="Накопительный процент выполнения за месяц"></canvas></div>
+      </div>
+    </section>
+
+    <!-- C) Grid -->
+    <section class="panel grid-panel" aria-label="Сетка привычек">
+      <div class="empty-state" id="empty-state" hidden>
+        <div class="empty-emoji" aria-hidden="true">🗓️</div>
+        <h2>В этом месяце пока нет привычек</h2>
+        <p class="muted">Добавьте привычки, которые хотите отслеживать в этом месяце, или начните с готовых примеров.</p>
+        <form class="add-form add-form-empty" id="empty-add-form" autocomplete="off">
+          <input class="input emoji-input" name="emoji" maxlength="8" placeholder="🙂" aria-label="Эмодзи привычки">
+          <input class="input name-input" name="name" maxlength="120" placeholder="Название привычки" aria-label="Название привычки" required>
+          <button type="submit" class="btn btn-primary">+ Добавить первую привычку</button>
+        </form>
+        <button type="button" class="btn btn-ghost" id="add-examples">Добавить примеры</button>
+      </div>
+      <div class="grid-toolbar" id="grid-toolbar" hidden>
+        <div class="grid-toolbar-group">
+          <span class="muted small">Размер клеток</span>
+          <div class="seg" role="group" aria-label="Размер клеток">
+            <button type="button" class="seg-btn" data-size="s" aria-pressed="false">S</button>
+            <button type="button" class="seg-btn" data-size="m" aria-pressed="true">M</button>
+            <button type="button" class="seg-btn" data-size="l" aria-pressed="false">L</button>
+          </div>
+        </div>
+        <div class="grid-toolbar-group">
+          <span class="muted small">Колонка «Привычки»</span>
+          <div class="seg" role="group" aria-label="Ширина колонки привычек">
+            <button type="button" class="seg-btn" data-col="-1" aria-label="Уже">−</button>
+            <button type="button" class="seg-btn" data-col="0" aria-label="Сбросить ширину">⟲</button>
+            <button type="button" class="seg-btn" data-col="1" aria-label="Шире">+</button>
+          </div>
+        </div>
+        <span class="muted small grid-hint">или потяните за правый край колонки</span>
+      </div>
+      <div class="grid-wrap" id="grid-wrap" tabindex="-1"></div>
+    </section>
+
+    <!-- D) Habit summary under the grid -->
+    <aside class="side" aria-label="Итоги по привычкам">
+      <div class="panel side-panel">
+        <h2 class="panel-title">Лучшие привычки</h2>
+        <ol class="top-list" id="top-list"></ol>
+      </div>
+      <div class="panel side-panel">
+        <h2 class="panel-title">По привычкам</h2>
+        <table class="pct-table">
+          <thead><tr><th scope="col">Привычка</th><th scope="col">%</th><th scope="col">Прогресс</th></tr></thead>
+          <tbody id="pct-body"></tbody>
+        </table>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<!-- In-page confirm dialog (no browser confirm()) -->
+<div class="modal-backdrop" id="confirm-modal" hidden>
+  <div class="modal panel" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+    <h2 id="confirm-title">Удалить привычку?</h2>
+    <p id="confirm-text" class="muted"></p>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-ghost" id="confirm-cancel">Отмена</button>
+      <button type="button" class="btn btn-danger" id="confirm-ok">Удалить</button>
+    </div>
+  </div>
+</div>
+
+{{ page_data|json_script:"page-data" }}
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<script src="{% static 'js/tracker.js' %}"></script>
+{% endblock %}

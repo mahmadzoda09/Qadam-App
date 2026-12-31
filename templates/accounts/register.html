@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Регистрация · Qadam{% endblock %}
+{% block body_class %}auth-page{% endblock %}
+{% block content %}
+<section class="auth-card panel">
+  <div class="auth-logo"><span class="brand-mark" aria-hidden="true"><svg><use href="#i-logo"/></svg></span></div>
+  <h1 class="auth-title">Создание аккаунта</h1>
+  <p class="muted">Отмечайте привычки по дням и смотрите прогресс за месяц.</p>
+  <form method="post" class="auth-form" novalidate>
+    {% csrf_token %}
+    {% include "accounts/_form_fields.html" %}
+    <button type="submit" class="btn btn-primary btn-block">Зарегистрироваться</button>
+  </form>
+  <p class="auth-switch muted">Уже есть аккаунт? <a href="{% url 'accounts:login' %}">Войти</a></p>
+</section>
+{% endblock %}

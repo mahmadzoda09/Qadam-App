@@ -1,0 +1,27 @@
+{% load static %}<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <link rel="icon" href="{% static 'icons/favicon.svg' %}" type="image/svg+xml">
+  <title>Нет сети · Qadam</title>
+  <script>
+    try { var t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); } catch (e) {}
+    try { var s = localStorage.getItem('style'); if (s === 'a' || s === 'b' || s === 'c') document.documentElement.setAttribute('data-style', s); if (s === 'c') { var f = document.createElement('link'); f.rel = 'stylesheet'; f.id = 'font-c'; f.href = 'https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&display=swap'; document.head.appendChild(f); } } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="{% static 'css/app.css' %}">
+</head>
+<body class="auth-page offline-page">
+  <main class="page">
+    <section class="auth-card panel">
+      <div class="auth-logo"><span class="brand-mark" aria-hidden="true"><svg viewBox="86 59 350 350"><mask id="logo-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512"><rect width="512" height="512" fill="#fff"/><path d="M252 292l56 56 98-108" fill="none" stroke="#000" stroke-width="100" stroke-linecap="round" stroke-linejoin="round"/></mask><circle cx="234" cy="234" r="118" fill="none" stroke="currentColor" stroke-width="52" mask="url(#logo-cut)"/><path d="M252 292l56 56 98-108" fill="none" stroke="currentColor" stroke-width="52" stroke-linecap="round" stroke-linejoin="round"/></svg></span></div>
+      <h1 class="auth-title">Нет подключения</h1>
+      <p class="muted">Эта страница ещё не сохранена на телефоне. Экран «Сегодня» работает без сети, если вы открывали его раньше.</p>
+      <div class="auth-form">
+        <a class="btn btn-primary btn-block" href="{% url 'tracker:today' %}">Открыть «Сегодня»</a>
+        <button type="button" class="btn btn-block" onclick="location.reload()">Повторить</button>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
