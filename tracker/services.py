@@ -7,7 +7,7 @@ import datetime as dt
 import zlib
 
 from django.db import transaction
-from django.db.models import Max, Prefetch
+from django.db.models import Max, Prefetch, Q
 from django.shortcuts import get_object_or_404
 
 from .models import Check, Habit, Month
@@ -44,6 +44,10 @@ HABIT_COLORS = [
 # Game layer (style B): XP per done check and level titles by minimum level.
 XP_PER_CHECK = 10
 LEVEL_TITLES = [(1, "Новичок"), (2, "Ученик"), (4, "Практик"), (7, "Упорный"), (10, "Мастер привычек"), (15, "Легенда")]
+
+# Weekday masks, Sunday-first like the grid: bit 0 = вс … bit 6 = сб.
+WORKDAYS_MASK = 0b0111110
+WEEKEND_MASK = 0b1000001
 
 NAME_MAX_LENGTH = 120
 EMOJI_MAX_LENGTH = 8
@@ -157,18 +161,40 @@ def build_month_grid(year, month):
 # Loading
 # ---------------------------------------------------------------------------
 
+def marked_checks():
+    """Checks that mean something: done or excused. Unticked rows are noise."""
+    return Check.objects.filter(Q(done=True) | Q(skipped=True))
+
+
 def month_queryset():
-    """Months with habits and their done checks prefetched (3 queries total)."""
+    """Months with habits and their done/skipped checks prefetched (3 queries total)."""
     return Month.objects.prefetch_related(
         Prefetch("habits", queryset=Habit.objects.order_by("order", "id")),
-        Prefetch("habits__checks", queryset=Check.objects.filter(done=True)),
+        Prefetch("habits__checks", queryset=marked_checks()),
     )
 
 
 def get_or_create_month(user, year, month):
-    """Fetch (or create) the user's month with all data prefetched."""
+    """Fetch (or create) the user's month with all data prefetched.
+
+    The first time a month is opened empty it gets the habits of the latest
+    earlier month that has any, so the 1st of the month never opens empty.
+    ``carry_checked`` makes this happen once: a month the user emptied on
+    purpose stays empty.
+    """
     validate_year_month(year, month)
-    obj, _ = month_queryset().get_or_create(user=user, year=year, month=month)
+    obj, _ = month_queryset().get_or_create(
+        user=user, year=year, month=month, defaults={"carry_checked": False}
+    )
+    if not obj.carry_checked:
+        copied = 0
+        with transaction.atomic():
+            if not obj.habits.all():
+                source = _latest_habits_before(user, year, month)
+                copied = _append_habits(obj, [_habit_template(h) for h in source])
+            Month.objects.filter(pk=obj.pk).update(carry_checked=True)
+        obj = month_queryset().get(pk=obj.pk) if copied else obj
+        obj.carry_checked = True
     return obj
 
 
@@ -197,11 +223,125 @@ def _counted_until(first, last, today):
     return (today - first).days + 1
 
 
+# ---------------------------------------------------------------------------
+# Schedules, skips and per-habit scores
+# ---------------------------------------------------------------------------
+
+def is_due_weekday(habit, weekday_index):
+    """Whether the habit is planned on a weekday (Sunday-first index).
+
+    Weekly habits ("N times a week") may be done on any day.
+    """
+    return habit.schedule != Habit.WEEKDAYS or bool(habit.weekdays & (1 << weekday_index))
+
+
+def schedule_label(habit):
+    """Short Russian description of a habit's schedule."""
+    if habit.schedule == Habit.WEEKLY:
+        return f"{habit.per_week}× в неделю"
+    if habit.schedule == Habit.WEEKDAYS:
+        if habit.weekdays == WORKDAYS_MASK:
+            return "по будням"
+        if habit.weekdays == WEEKEND_MASK:
+            return "по выходным"
+        if habit.weekdays != Habit.ALL_WEEKDAYS:
+            # Listed Monday-first, as people say them.
+            return ", ".join(RU_WEEKDAYS[i] for i in (1, 2, 3, 4, 5, 6, 0) if habit.weekdays & (1 << i))
+    return "каждый день"
+
+
+def habit_days(habit, grid):
+    """(done_days, skip_days): day numbers from the habit's prefetched checks."""
+    first, last = month_bounds(grid["year"], grid["month"])
+    done, skipped = set(), set()
+    for check in habit.checks.all():
+        if first <= check.date <= last:
+            if check.done:
+                done.add(check.date.day)
+            elif check.skipped:
+                skipped.add(check.date.day)
+    return done, skipped
+
+
+def weekly_target(habit, available_days):
+    """How many ticks a weekly habit needs in a block with this many usable days."""
+    return int(habit.per_week * available_days / BLOCK_SIZE + 0.5)
+
+
+def _block_scores(habit, grid, done_days, skip_days, upto):
+    """(done, possible) per grid block, counting days 1..upto.
+
+    Skipped days never count. Daily and weekday habits count every planned
+    day. A weekly habit's block needs ``weekly_target`` ticks; a block still
+    in progress only counts as missed once the target can no longer be met.
+    """
+    scores = []
+    for block in grid["blocks"]:
+        days = [d for d in block["days"] if d["day"] not in skip_days]
+        if habit.schedule == Habit.WEEKLY:
+            target = weekly_target(habit, len(days))
+            done = min(target, sum(1 for d in days if d["day"] <= upto and d["day"] in done_days))
+            remaining = sum(1 for d in days if d["day"] > upto)
+            possible = done + max(0, target - done - remaining)
+        else:
+            due = [d["day"] for d in days if d["day"] <= upto and is_due_weekday(habit, d["weekday_index"])]
+            done = sum(1 for n in due if n in done_days)
+            possible = len(due)
+        scores.append((done, possible))
+    return scores
+
+
+def _neutral_days(habit, grid, skip_days, scores):
+    """Days that neither extend nor break a streak.
+
+    Skipped days, days a weekday habit is not planned, and the free days of
+    a weekly habit's block that is on track.
+    """
+    neutral = set(skip_days)
+    for block, (done, possible) in zip(grid["blocks"], scores):
+        for d in block["days"]:
+            if habit.schedule == Habit.WEEKLY:
+                if done == possible:
+                    neutral.add(d["day"])
+            elif not is_due_weekday(habit, d["weekday_index"]):
+                neutral.add(d["day"])
+    return neutral
+
+
+def habit_summary(habit, grid, upto, done_days=None, skip_days=None):
+    """How one habit did in its month, counting days 1..upto.
+
+    ``done_days``/``skip_days`` default to the habit's prefetched checks;
+    pass them to ask "what if" (e.g. the streak before today's tick).
+    """
+    if done_days is None or skip_days is None:
+        loaded_done, loaded_skip = habit_days(habit, grid)
+        done_days = loaded_done if done_days is None else done_days
+        skip_days = loaded_skip if skip_days is None else skip_days
+    scores = _block_scores(habit, grid, done_days, skip_days, upto)
+    done = sum(d for d, _ in scores)
+    possible = sum(p for _, p in scores)
+    current, best = compute_streaks(done_days, upto, _neutral_days(habit, grid, skip_days, scores))
+    return {
+        "done": done,
+        "possible": possible,
+        "percent": _percent(done, possible),
+        "skipped": sum(1 for n in skip_days if n <= upto),
+        "current_streak": current,
+        "best_streak": best,
+        "blocks": [{"done": d, "possible": p, "percent": _percent(d, p)} for d, p in scores],
+        "done_days": done_days,
+        "skip_days": skip_days,
+    }
+
+
 def compute_month_stats(month, today):
     """Compute every number the dashboard shows for one month.
 
     Only days up to and including ``today`` count towards percentages,
-    so future days never lower a score. Any zero denominator yields 0.
+    so future days never lower a score. Skipped days and days a habit is
+    not planned are left out (see :func:`_block_scores`). Any zero
+    denominator yields 0.
 
     Uses ``month.habits.all()`` and ``habit.checks.all()``, so pass a month
     loaded through :func:`month_queryset` to avoid extra queries.
@@ -209,16 +349,19 @@ def compute_month_stats(month, today):
     Returns a JSON-serialisable dict with:
 
     - ``per_day_done``: list (one per day) of habits done that day
+    - ``per_day_goal``: list (one per day) of habits that can be ticked that
+      day (planned and not skipped)
     - ``per_week_percent``: list of {key, title, color, done, possible, percent}
     - ``cumulative_series``: running completion % per day; ``None`` for
       future days
-    - ``per_habit_percent``: list of {id, emoji, name, done, possible, percent}
-      in habit order
+    - ``per_habit_percent``: list of {id, emoji, name, schedule, done,
+      possible, percent, skipped} in habit order
     - ``top5``: the five best habits by percent, with ``rank`` 1–5
     - ``overall_percent``: month completion % up to today
     - plus ``habit_count``, ``days_in_month``, ``counted_days``,
       ``overall_done`` and ``overall_possible``.
     """
+    grid = build_month_grid(month.year, month.month)
     first, last = month_bounds(month.year, month.month)
     days_in_month = last.day
     counted_days = _counted_until(first, last, today)
@@ -226,30 +369,35 @@ def compute_month_stats(month, today):
     habit_count = len(habits)
 
     per_day_done = [0] * days_in_month
+    per_day_goal = [0] * days_in_month
     per_habit = []
+    loaded = []
     for habit in habits:
-        done_days = {
-            check.date.day
-            for check in habit.checks.all()
-            if check.done and first <= check.date <= last
-        }
+        done_days, skip_days = habit_days(habit, grid)
+        loaded.append((habit, done_days, skip_days))
         for day_number in done_days:
             per_day_done[day_number - 1] += 1
-        counted_done = sum(1 for d in done_days if d <= counted_days)
+        for block in grid["blocks"]:
+            for d in block["days"]:
+                if d["day"] not in skip_days and is_due_weekday(habit, d["weekday_index"]):
+                    per_day_goal[d["day"] - 1] += 1
+        summary = habit_summary(habit, grid, counted_days, done_days, skip_days)
         per_habit.append({
             "id": habit.id,
             "emoji": habit.emoji,
             "name": habit.name,
-            "done": counted_done,
-            "possible": counted_days,
-            "percent": _percent(counted_done, counted_days),
+            "schedule": schedule_label(habit),
+            "done": summary["done"],
+            "possible": summary["possible"],
+            "percent": summary["percent"],
+            "skipped": summary["skipped"],
+            "blocks": summary["blocks"],
         })
 
     per_week = []
-    for block in build_month_grid(month.year, month.month)["blocks"]:
-        numbers = [d["day"] for d in block["days"] if d["day"] <= counted_days]
-        done = sum(per_day_done[n - 1] for n in numbers)
-        possible = habit_count * len(numbers)
+    for index, block in enumerate(grid["blocks"]):
+        done = sum(h["blocks"][index]["done"] for h in per_habit)
+        possible = sum(h["blocks"][index]["possible"] for h in per_habit)
         per_week.append({
             "key": block["key"],
             "title": block["title"],
@@ -258,19 +406,23 @@ def compute_month_stats(month, today):
             "possible": possible,
             "percent": _percent(done, possible),
         })
+    for item in per_habit:
+        del item["blocks"]
 
     cumulative = []
-    running = 0
-    for index in range(days_in_month):
-        day_number = index + 1
+    for day_number in range(1, days_in_month + 1):
         if day_number > counted_days:
             cumulative.append(None)
             continue
-        running += per_day_done[index]
-        cumulative.append(_percent(running, habit_count * day_number))
+        done = possible = 0
+        for habit, done_days, skip_days in loaded:
+            for d, p in _block_scores(habit, grid, done_days, skip_days, day_number):
+                done += d
+                possible += p
+        cumulative.append(_percent(done, possible))
 
-    overall_done = sum(per_day_done[:counted_days])
-    overall_possible = habit_count * counted_days
+    overall_done = sum(h["done"] for h in per_habit)
+    overall_possible = sum(h["possible"] for h in per_habit)
 
     ranked = sorted(enumerate(per_habit), key=lambda pair: (-pair[1]["percent"], pair[0]))
     top5 = [
@@ -283,6 +435,7 @@ def compute_month_stats(month, today):
         "days_in_month": days_in_month,
         "counted_days": counted_days,
         "per_day_done": per_day_done,
+        "per_day_goal": per_day_goal,
         "per_week_percent": per_week,
         "cumulative_series": cumulative,
         "per_habit_percent": per_habit,
@@ -304,15 +457,26 @@ def habit_color(name):
 
 
 def serialize_habit(habit):
-    """Habit as JSON, with the ISO dates of its done checks."""
+    """Habit as JSON, with its schedule and the ISO dates of done and skipped days."""
+    checks = list(habit.checks.all())
     return {
         "id": habit.id,
         "emoji": habit.emoji,
         "name": habit.name,
         "color": habit_color(habit.name),
         "order": habit.order,
-        "checks": sorted(c.date.isoformat() for c in habit.checks.all() if c.done),
+        "schedule": habit.schedule,
+        "weekdays": habit.weekdays,
+        "per_week": habit.per_week,
+        "schedule_label": schedule_label(habit),
+        "checks": sorted(c.date.isoformat() for c in checks if c.done),
+        "skips": sorted(c.date.isoformat() for c in checks if c.skipped and not c.done),
     }
+
+
+def summary_payload(summary):
+    """The JSON-safe part of :func:`habit_summary` (for the habit page)."""
+    return {k: summary[k] for k in ("done", "possible", "percent", "skipped", "current_streak", "best_streak", "blocks")}
 
 
 def build_page_payload(month, today, urls):
@@ -329,6 +493,7 @@ def build_page_payload(month, today, urls):
                     "iso": d["date"].isoformat(),
                     "day": d["day"],
                     "weekday": d["weekday"],
+                    "wd": d["weekday_index"],
                     "is_future": d["date"] > today,
                     "is_today": d["date"] == today,
                 }
@@ -352,10 +517,16 @@ def build_page_payload(month, today, urls):
     }
 
 
-def month_summaries(user, today):
-    """All of a user's months with their overall % (3 queries)."""
+def month_summaries(user, today, months=None):
+    """A user's months with their overall % (3 queries).
+
+    ``months`` limits the list (e.g. one page of a paginator); it must come
+    from :func:`month_queryset` so habits and checks are prefetched.
+    """
+    if months is None:
+        months = month_queryset().filter(user=user).order_by("-year", "-month")
     result = []
-    for month in month_queryset().filter(user=user).order_by("-year", "-month"):
+    for month in months:
         stats = compute_month_stats(month, today)
         result.append({
             "month": month,
@@ -365,6 +536,41 @@ def month_summaries(user, today):
             "is_current": (month.year, month.month) == (today.year, today.month),
         })
     return result
+
+
+PAGER_RADIUS = 3  # months shown on each side of the open one (phones show 1, via CSS)
+
+
+def month_pager(user, year, month, today, radius=PAGER_RADIUS):
+    """Months around (year, month) for the month switcher, without URLs.
+
+    Each item: year, month, short and full label, distance from the open
+    month, whether it is open / today's month, and whether it has habits
+    (one query for the whole window).
+    """
+    validate_year_month(year, month)
+    keys = [adjacent_month(year, month, d) for d in range(-radius, radius + 1)]
+    (first_y, first_m), (last_y, last_m) = keys[0], keys[-1]
+    with_habits = set(
+        Month.objects.filter(user=user, habits__isnull=False)
+        .filter(Q(year__gt=first_y) | Q(year=first_y, month__gte=first_m))
+        .filter(Q(year__lt=last_y) | Q(year=last_y, month__lte=last_m))
+        .values_list("year", "month")
+        .distinct()
+    )
+    return [
+        {
+            "year": y,
+            "month": m,
+            "short": RU_MONTHS[m - 1][:3],
+            "label": month_label(y, m),
+            "dist": abs(offset),
+            "current": offset == 0,
+            "is_today": (y, m) == (today.year, today.month),
+            "has_habits": (y, m) in with_habits,
+        }
+        for offset, (y, m) in zip(range(-radius, radius + 1), keys)
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -423,35 +629,46 @@ def _next_order(month):
 # Commands (called by the JSON API)
 # ---------------------------------------------------------------------------
 
-def toggle_check(user, habit_id, date_value, today, done=None):
-    """Flip the check of a habit on a date. Returns (done, month_id).
+def toggle_check(user, habit_id, date_value, today, done=None, skip=None):
+    """Flip the check of a habit on a date. Returns (check, month_id).
 
     With ``done`` (True/False) the check is set to that value instead of
     flipped, so a request replayed from the offline queue is idempotent.
+    With ``skip`` the day is marked (or unmarked) as excused instead; a
+    skipped day is never done, and ticking a skipped day clears the skip.
 
     Rules: the habit must belong to ``user`` (else 404), the date must be
-    inside the habit's month and not after ``today`` (else 400).
+    inside the habit's month (else 400). Only skips may be set ahead of
+    time (a planned trip), ticks never go after ``today`` (400).
     """
     habit_id = _to_int(habit_id, "habit_id")
     day = _parse_date(date_value)
     if done is not None and not isinstance(done, bool):
         raise ServiceError("Поле done должно быть true или false.")
+    if skip is not None and not isinstance(skip, bool):
+        raise ServiceError("Поле skip должно быть true или false.")
     habit = get_object_or_404(
         Habit.objects.select_related("month"), pk=habit_id, month__user=user
     )
     first, last = month_bounds(habit.month.year, habit.month.month)
     if not first <= day <= last:
         raise ServiceError("Дата не относится к месяцу этой привычки.")
-    if day > today:
+    if day > today and skip is None:
         raise ServiceError("Нельзя отмечать будущие дни.")
     with transaction.atomic():
-        check, created = Check.objects.select_for_update().get_or_create(
-            habit=habit, date=day, defaults={"done": True if done is None else done}
+        check, _ = Check.objects.select_for_update().get_or_create(
+            habit=habit, date=day, defaults={"done": False}
         )
-        if not created:
+        if skip is not None:
+            check.skipped = skip
+            if skip:
+                check.done = False
+        else:
             check.done = (not check.done) if done is None else done
-            check.save(update_fields=["done"])
-    return check.done, habit.month_id
+            if check.done:
+                check.skipped = False
+        check.save(update_fields=["done", "skipped"])
+    return check, habit.month_id
 
 
 def create_habit(user, month_id, emoji, name):
@@ -468,7 +685,7 @@ def create_habit(user, month_id, emoji, name):
 
 
 def update_habit(user, habit_id, data):
-    """Update emoji and/or name of a habit. Missing keys stay unchanged."""
+    """Update emoji, name and/or schedule of a habit. Missing keys stay unchanged."""
     habit = get_object_or_404(Habit, pk=habit_id, month__user=user)
     fields = []
     if "emoji" in data:
@@ -477,8 +694,25 @@ def update_habit(user, habit_id, data):
     if "name" in data:
         habit.name = clean_name(data["name"])
         fields.append("name")
+    if "schedule" in data:
+        if data["schedule"] not in dict(Habit.SCHEDULE_CHOICES):
+            raise ServiceError("Частота должна быть daily, weekdays или weekly.")
+        habit.schedule = data["schedule"]
+        fields.append("schedule")
+    if "weekdays" in data:
+        weekdays = _to_int(data["weekdays"], "weekdays")
+        if not 1 <= weekdays <= Habit.ALL_WEEKDAYS:
+            raise ServiceError("Выберите хотя бы один день недели.")
+        habit.weekdays = weekdays
+        fields.append("weekdays")
+    if "per_week" in data:
+        per_week = _to_int(data["per_week"], "per_week")
+        if not 1 <= per_week <= 7:
+            raise ServiceError("Раз в неделю: от 1 до 7.")
+        habit.per_week = per_week
+        fields.append("per_week")
     if not fields:
-        raise ServiceError("Нечего обновлять: передайте emoji или name.")
+        raise ServiceError("Нечего обновлять: передайте emoji, name или частоту.")
     habit.save(update_fields=fields)
     return habit
 
@@ -506,50 +740,75 @@ def reorder_habits(user, month_id, ordered_ids):
     Habit.objects.bulk_update(habits.values(), ["order"])
 
 
+def _habit_template(habit):
+    """The copyable part of a habit: everything except its checks."""
+    return {
+        "emoji": habit.emoji,
+        "name": habit.name,
+        "order": habit.order,
+        "schedule": habit.schedule,
+        "weekdays": habit.weekdays,
+        "per_week": habit.per_week,
+    }
+
+
 def _append_habits(month, items):
-    """Create habits from (emoji, name, order|None) skipping existing names."""
+    """Create habits from template dicts (see :func:`_habit_template`).
+
+    ``order`` may be None. Names that already exist in the month are skipped.
+    """
     existing = {h.name.casefold() for h in month.habits.all()}
     has_existing = bool(existing)
     next_order = _next_order(month)
     new = []
-    for emoji, name, order in items:
+    for item in items:
+        name = item["name"]
         if name.casefold() in existing:
             continue
         existing.add(name.casefold())
+        order = item.get("order")
         if has_existing or order is None:
             order = next_order
         next_order = max(next_order, order) + 1
-        new.append(Habit(month=month, emoji=emoji, name=name, order=order))
+        extra = {k: item[k] for k in ("schedule", "weekdays", "per_week") if k in item}
+        new.append(Habit(month=month, emoji=item["emoji"], name=name, order=order, **extra))
     Habit.objects.bulk_create(new)
     return len(new)
 
 
-def copy_habits_from_previous(user, month_id):
-    """Copy habit emoji/name/order from the previous calendar month.
+def _latest_habits_before(user, year, month):
+    """Habits of the user's most recent month before (year, month) that has any."""
+    source = (
+        Month.objects.filter(user=user, habits__isnull=False)
+        .filter(Q(year__lt=year) | Q(year=year, month__lt=month))
+        .order_by("-year", "-month")
+        .first()
+    )
+    return [] if source is None else list(source.habits.order_by("order", "id"))
 
-    Checks are never copied. Habits whose name already exists in the
-    target month are skipped. Returns the number of habits created.
+
+def copy_habits_from_previous(user, month_id):
+    """Copy habits (with their schedules) from the latest earlier month that has any.
+
+    Usually that is the previous calendar month; a month without habits in
+    between is passed over. Checks are never copied. Habits whose name
+    already exists in the target month are skipped. Returns the number of
+    habits created.
     """
     month_id = _to_int(month_id, "month_id")
     month = get_object_or_404(Month, pk=month_id, user=user)
-    prev_year, prev_month = adjacent_month(month.year, month.month, -1)
-    source = (
-        Habit.objects.filter(
-            month__user=user, month__year=prev_year, month__month=prev_month
-        ).order_by("order", "id")
-    )
-    items = [(h.emoji, h.name, h.order) for h in source]
-    if not items:
-        raise ServiceError("В прошлом месяце нет привычек для копирования.")
+    source = _latest_habits_before(user, month.year, month.month)
+    if not source:
+        raise ServiceError("В прошлых месяцах нет привычек для копирования.")
     with transaction.atomic():
-        return _append_habits(month, items)
+        return _append_habits(month, [_habit_template(h) for h in source])
 
 
 def add_example_habits(user, month_id):
     """Insert the built-in example habits. Returns how many were created."""
     month_id = _to_int(month_id, "month_id")
     month = get_object_or_404(Month, pk=month_id, user=user)
-    items = [(emoji, name, None) for emoji, name in EXAMPLE_HABITS]
+    items = [{"emoji": emoji, "name": name, "order": None} for emoji, name in EXAMPLE_HABITS]
     with transaction.atomic():
         return _append_habits(month, items)
 
@@ -558,35 +817,34 @@ def add_example_habits(user, month_id):
 # Habits pages
 # ---------------------------------------------------------------------------
 
-def _done_days(habit, first, last):
-    """Set of day numbers on which the habit was done (uses prefetched checks)."""
-    return {
-        c.date.day for c in habit.checks.all()
-        if c.done and first <= c.date <= last
-    }
-
-
 def _color_by_day(year, month):
     grid = build_month_grid(year, month)
     return {d["day"]: b["color"] for b in grid["blocks"] for d in b["days"]}
 
 
-def compute_streaks(done_days, counted_days):
+def compute_streaks(done_days, counted_days, neutral_days=frozenset()):
     """Return (current, best) streaks of consecutive done days up to ``counted_days``.
 
+    ``neutral_days`` (skipped or unplanned) neither extend nor break a streak.
     The current streak ends today, or yesterday when today is not ticked
     yet, so a day that is still in progress never resets it.
     """
     best = run = 0
     for day_number in range(1, counted_days + 1):
-        run = run + 1 if day_number in done_days else 0
+        if day_number in done_days:
+            run += 1
+        elif day_number not in neutral_days:
+            run = 0
         best = max(best, run)
     current = 0
     day_number = counted_days
     if day_number and day_number not in done_days:
         day_number -= 1
-    while day_number >= 1 and day_number in done_days:
-        current += 1
+    while day_number >= 1:
+        if day_number in done_days:
+            current += 1
+        elif day_number not in neutral_days:
+            break
         day_number -= 1
     return current, best
 
@@ -620,17 +878,33 @@ def day_checklist(user, day, today):
         month = month_queryset().filter(user=user, year=day.year, month=day.month).first()
     items = []
     if month is not None:
-        first, last = month_bounds(day.year, day.month)
+        grid = build_month_grid(day.year, day.month)
+        weekday_index = (day.weekday() + 1) % 7
+        block = next(b for b in grid["blocks"] if any(d["day"] == day.day for d in b["days"]))
         for habit in month.habits.all():
-            done_days = _done_days(habit, first, last)
-            streak_before, _ = compute_streaks(done_days - {day.day}, day.day)
+            done_days, skip_days = habit_days(habit, grid)
+            before = habit_summary(habit, grid, day.day, done_days - {day.day}, skip_days)
+            skipped = day.day in skip_days
+            week = None
+            if habit.schedule == Habit.WEEKLY:
+                free = [d["day"] for d in block["days"] if d["day"] not in skip_days]
+                week = {
+                    "done": sum(1 for n in free if n in done_days and n != day.day),
+                    "target": weekly_target(habit, len(free)),
+                }
             items.append({
                 "id": habit.id,
                 "emoji": habit.emoji,
                 "name": habit.name,
                 "color": habit_color(habit.name),
                 "done": day.day in done_days,
-                "streak_before": streak_before,
+                "skipped": skipped,
+                "planned": is_due_weekday(habit, weekday_index),
+                "due": not skipped and is_due_weekday(habit, weekday_index),
+                "schedule": schedule_label(habit),
+                "is_daily": habit.schedule == Habit.DAILY,
+                "week": week,
+                "streak_before": before["current_streak"],
             })
     week = []
     for offset in range(6, -1, -1):
@@ -645,7 +919,8 @@ def day_checklist(user, day, today):
     return {
         "month": month,
         "items": items,
-        "done_count": sum(1 for i in items if i["done"]),
+        "done_count": sum(1 for i in items if i["done"] and i["due"]),
+        "due_count": sum(1 for i in items if i["due"]),
         "week": week,
     }
 
@@ -678,17 +953,16 @@ def game_profile(user, today):
     perfect_day = False
     month = month_queryset().filter(user=user, year=today.year, month=today.month).first()
     if month is not None:
+        grid = build_month_grid(today.year, today.month)
         first, last = month_bounds(today.year, today.month)
         counted = _counted_until(first, last, today)
-        habits = list(month.habits.all())
-        per_day = [0] * (counted + 1)
-        for habit in habits:
-            done_days = _done_days(habit, first, last)
-            best_streak = max(best_streak, compute_streaks(done_days, counted)[1])
-            for n in done_days:
-                if n <= counted:
-                    per_day[n] += 1
-        perfect_day = bool(habits) and any(count == len(habits) for count in per_day[1:])
+        for habit in month.habits.all():
+            best_streak = max(best_streak, habit_summary(habit, grid, counted)["best_streak"])
+        stats = compute_month_stats(month, today)
+        perfect_day = any(
+            goal and done >= goal
+            for done, goal in zip(stats["per_day_done"][:counted], stats["per_day_goal"][:counted])
+        )
 
     badges = [
         {"icon": "✨", "title": "Первая отметка", "hint": "Отметьте любую привычку", "earned": total >= 1},
@@ -721,24 +995,33 @@ def habits_overview(month, today):
             sorted(stats["per_habit_percent"], key=lambda h: -h["percent"]), start=1
         )
     }
+    grid = build_month_grid(month.year, month.month)
     colors = _color_by_day(month.year, month.month)
     cards = []
     for habit in month.habits.all():
-        done_days = _done_days(habit, first, last)
-        current, best = compute_streaks(done_days, counted)
+        summary = habit_summary(habit, grid, counted)
         info = info_by_id[habit.id]
         cards.append({
             "habit": habit,
             "color": habit_color(habit.name),
+            "schedule": schedule_label(habit),
             "percent": info["percent"],
             "done": info["done"],
             "possible": info["possible"],
+            "skipped": info["skipped"],
             "rank": rank_by_id[habit.id],
-            "current_streak": current,
-            "best_streak": best,
+            "current_streak": summary["current_streak"],
+            "best_streak": summary["best_streak"],
             "strip": [
-                {"day": n, "color": colors[n], "done": n in done_days, "future": n > counted}
-                for n in range(1, last.day + 1)
+                {
+                    "day": d["day"],
+                    "color": colors[d["day"]],
+                    "done": d["day"] in summary["done_days"],
+                    "skip": d["day"] in summary["skip_days"],
+                    "off": not is_due_weekday(habit, d["weekday_index"]),
+                    "future": d["day"] > counted,
+                }
+                for b in grid["blocks"] for d in b["days"]
             ],
         })
     return {"cards": cards, "stats": stats}
@@ -748,17 +1031,17 @@ def habit_detail(user, habit_id, today):
     """Everything for one habit's page: stats, calendar, blocks, history by name."""
     habit = get_object_or_404(
         Habit.objects.select_related("month").prefetch_related(
-            Prefetch("checks", queryset=Check.objects.filter(done=True))
+            Prefetch("checks", queryset=marked_checks())
         ),
         pk=habit_id,
         month__user=user,
     )
     month = habit.month
+    grid = build_month_grid(month.year, month.month)
     first, last = month_bounds(month.year, month.month)
     counted = _counted_until(first, last, today)
-    done_days = _done_days(habit, first, last)
-    current, best = compute_streaks(done_days, counted)
-    counted_done = sum(1 for d in done_days if d <= counted)
+    summary = habit_summary(habit, grid, counted)
+    done_days, skip_days = summary["done_days"], summary["skip_days"]
     colors = _color_by_day(month.year, month.month)
 
     lead = (first.weekday() + 1) % 7  # Sunday-first column of day 1
@@ -770,6 +1053,8 @@ def habit_detail(user, habit_id, today):
             "iso": day.isoformat(),
             "color": colors[n],
             "done": n in done_days,
+            "skip": n in skip_days,
+            "off": not is_due_weekday(habit, (day.weekday() + 1) % 7),
             "future": day > today,
             "today": day == today,
             "aria": f"{habit.name} — {n} {RU_MONTHS_GENITIVE[month.month - 1]}",
@@ -778,46 +1063,41 @@ def habit_detail(user, habit_id, today):
         cells.append(None)
     weeks = [cells[i:i + 7] for i in range(0, len(cells), 7)]
 
-    blocks = []
-    for block in build_month_grid(month.year, month.month)["blocks"]:
-        numbers = [d["day"] for d in block["days"] if d["day"] <= counted]
-        done = sum(1 for n in numbers if n in done_days)
-        blocks.append({
-            "title": block["title"],
-            "color": block["color"],
-            "done": done,
-            "possible": len(numbers),
-            "percent": _percent(done, len(numbers)),
-        })
+    blocks = [
+        {"title": block["title"], "color": block["color"], **score}
+        for block, score in zip(grid["blocks"], summary["blocks"])
+    ]
 
     history = []
     same_name = (
         Habit.objects.filter(month__user=user, name__iexact=habit.name)
         .select_related("month")
-        .prefetch_related(Prefetch("checks", queryset=Check.objects.filter(done=True)))
+        .prefetch_related(Prefetch("checks", queryset=marked_checks()))
         .order_by("month__year", "month__month")
     )
     for other in same_name:
+        o_grid = build_month_grid(other.month.year, other.month.month)
         o_first, o_last = month_bounds(other.month.year, other.month.month)
-        o_counted = _counted_until(o_first, o_last, today)
-        o_done = sum(1 for d in _done_days(other, o_first, o_last) if d <= o_counted)
+        o_summary = habit_summary(other, o_grid, _counted_until(o_first, o_last, today))
         history.append({
             "label": month_label(other.month.year, other.month.month),
             "habit_id": other.id,
-            "percent": _percent(o_done, o_counted),
+            "percent": o_summary["percent"],
             "is_current": other.id == habit.id,
         })
 
     return {
         "habit": habit,
         "habit_color": habit_color(habit.name),
+        "schedule": schedule_label(habit),
         "month": month,
         "month_label": month_label(month.year, month.month),
-        "percent": _percent(counted_done, counted),
-        "done": counted_done,
-        "possible": counted,
-        "current_streak": current,
-        "best_streak": best,
+        "percent": summary["percent"],
+        "done": summary["done"],
+        "possible": summary["possible"],
+        "skipped": summary["skipped"],
+        "current_streak": summary["current_streak"],
+        "best_streak": summary["best_streak"],
         "weekdays": RU_WEEKDAYS,
         "weeks": weeks,
         "blocks": blocks,
@@ -849,19 +1129,29 @@ def build_report(user, year, month, today):
         months[(year, month)] = current
 
     stats = compute_month_stats(current, today)
+    grid = build_month_grid(year, month)
     first, last = month_bounds(year, month)
     counted = stats["counted_days"]
 
-    # Completion % per weekday (Sunday-first), only for days up to today.
+    # Completion % per weekday (Sunday-first), only for planned, unskipped
+    # days up to today. Weekly habits have no fixed days, so they sit out.
     weekday_done = [0] * 7
-    weekday_days = [0] * 7
-    for n in range(1, counted + 1):
-        idx = (first.replace(day=n).weekday() + 1) % 7
-        weekday_done[idx] += stats["per_day_done"][n - 1]
-        weekday_days[idx] += 1
-    weekday_percent = [
-        _percent(weekday_done[i], weekday_days[i] * stats["habit_count"]) for i in range(7)
-    ]
+    weekday_due = [0] * 7
+    summaries = {}
+    for habit in current.habits.all():
+        summary = habit_summary(habit, grid, counted)
+        summaries[habit.id] = summary
+        if habit.schedule == Habit.WEEKLY:
+            continue
+        for block in grid["blocks"]:
+            for d in block["days"]:
+                n, idx = d["day"], d["weekday_index"]
+                if n > counted or n in summary["skip_days"] or not is_due_weekday(habit, idx):
+                    continue
+                weekday_due[idx] += 1
+                if n in summary["done_days"]:
+                    weekday_done[idx] += 1
+    weekday_percent = [_percent(weekday_done[i], weekday_due[i]) for i in range(7)]
 
     best_day = None
     if counted and stats["habit_count"]:
@@ -872,18 +1162,17 @@ def build_report(user, year, month, today):
 
     habits = []
     for habit in current.habits.all():
-        done_days = _done_days(habit, first, last)
-        cur, best = compute_streaks(done_days, counted)
-        done = sum(1 for d in done_days if d <= counted)
+        summary = summaries[habit.id]
         habits.append({
             "id": habit.id,
             "emoji": habit.emoji,
             "name": habit.name,
-            "done": done,
-            "possible": counted,
-            "percent": _percent(done, counted),
-            "current_streak": cur,
-            "best_streak": best,
+            "schedule": schedule_label(habit),
+            "done": summary["done"],
+            "possible": summary["possible"],
+            "percent": summary["percent"],
+            "current_streak": summary["current_streak"],
+            "best_streak": summary["best_streak"],
         })
     ranked = sorted(habits, key=lambda h: -h["percent"])
 
@@ -928,16 +1217,16 @@ def build_report(user, year, month, today):
 
 def report_csv_rows(month, today):
     """Rows for the CSV export of a month, header first."""
+    grid = build_month_grid(month.year, month.month)
     first, last = month_bounds(month.year, month.month)
     counted = _counted_until(first, last, today)
-    header = ["Эмодзи", "Привычка", "Выполнено", "Возможно", "%", "Лучшая серия"]
+    header = ["Эмодзи", "Привычка", "Частота", "Выполнено", "Возможно", "%", "Лучшая серия"]
     header += [str(n) for n in range(1, last.day + 1)]
     rows = [header]
     for habit in month.habits.all():
-        done_days = _done_days(habit, first, last)
-        done = sum(1 for d in done_days if d <= counted)
-        _, best = compute_streaks(done_days, counted)
-        row = [habit.emoji, habit.name, done, counted, _percent(done, counted), best]
-        row += [1 if n in done_days else 0 for n in range(1, last.day + 1)]
+        s = habit_summary(habit, grid, counted)
+        row = [habit.emoji, habit.name, schedule_label(habit), s["done"], s["possible"], s["percent"], s["best_streak"]]
+        # 1 = done, 0 = not done, "п" = excused (skipped) day
+        row += [1 if n in s["done_days"] else ("п" if n in s["skip_days"] else 0) for n in range(1, last.day + 1)]
         rows.append(row)
     return rows

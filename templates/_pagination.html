@@ -1,0 +1,26 @@
+{# Page links for a Django Paginator page: needs page_obj and page_range (get_elided_page_range). #}
+{% if page_obj.paginator.num_pages > 1 %}
+  <nav class="pagination" aria-label="Страницы">
+    {% if page_obj.has_previous %}
+      <a class="btn btn-icon" href="?page={{ page_obj.previous_page_number }}" rel="prev" aria-label="Предыдущая страница"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></a>
+    {% else %}
+      <span class="btn btn-icon is-disabled" aria-hidden="true"><svg class="icon"><use href="#i-left"/></svg></span>
+    {% endif %}
+    <ol class="page-list">
+      {% for n in page_range %}
+        {% if n == page_obj.paginator.ELLIPSIS %}
+          <li><span class="page-gap" aria-hidden="true">…</span></li>
+        {% elif n == page_obj.number %}
+          <li><a class="page-num is-current" href="?page={{ n }}" aria-current="page" aria-label="Страница {{ n }}">{{ n }}</a></li>
+        {% else %}
+          <li><a class="page-num" href="?page={{ n }}" aria-label="Страница {{ n }}">{{ n }}</a></li>
+        {% endif %}
+      {% endfor %}
+    </ol>
+    {% if page_obj.has_next %}
+      <a class="btn btn-icon" href="?page={{ page_obj.next_page_number }}" rel="next" aria-label="Следующая страница"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></a>
+    {% else %}
+      <span class="btn btn-icon is-disabled" aria-hidden="true"><svg class="icon"><use href="#i-right"/></svg></span>
+    {% endif %}
+  </nav>
+{% endif %}

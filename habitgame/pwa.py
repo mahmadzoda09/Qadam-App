@@ -10,7 +10,7 @@ from django.urls import reverse
 from django.views.decorators.cache import cache_control
 
 # Bump when sw.js or the precached files change, so phones drop old caches.
-SW_VERSION = "7"
+SW_VERSION = "13"
 
 
 def manifest(request):

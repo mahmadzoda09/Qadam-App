@@ -13,6 +13,9 @@ class Month(models.Model):
         validators=[MinValueValidator(1), MaxValueValidator(12)]
     )
     title = models.CharField(max_length=120, default="Месяц")
+    # False until the month has been offered the habits of an earlier month
+    # (see services.get_or_create_month). Once True, an emptied month stays empty.
+    carry_checked = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -26,10 +29,27 @@ class Month(models.Model):
 
 
 class Habit(models.Model):
+    DAILY = "daily"
+    WEEKDAYS = "weekdays"
+    WEEKLY = "weekly"
+    SCHEDULE_CHOICES = [
+        (DAILY, "Каждый день"),
+        (WEEKDAYS, "По дням недели"),
+        (WEEKLY, "N раз в неделю"),
+    ]
+    ALL_WEEKDAYS = 0b1111111  # bit 0 = вс … bit 6 = сб (Sunday-first, like the grid)
+
     month = models.ForeignKey(Month, on_delete=models.CASCADE, related_name="habits")
     emoji = models.CharField(max_length=8, blank=True, default="")
     name = models.CharField(max_length=120)
     order = models.PositiveIntegerField(default=0)
+    schedule = models.CharField(max_length=10, choices=SCHEDULE_CHOICES, default=DAILY)
+    weekdays = models.PositiveSmallIntegerField(
+        default=ALL_WEEKDAYS, validators=[MinValueValidator(1), MaxValueValidator(ALL_WEEKDAYS)]
+    )
+    per_week = models.PositiveSmallIntegerField(
+        default=3, validators=[MinValueValidator(1), MaxValueValidator(7)]
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -45,6 +65,8 @@ class Check(models.Model):
     habit = models.ForeignKey(Habit, on_delete=models.CASCADE, related_name="checks")
     date = models.DateField()
     done = models.BooleanField(default=True)
+    # An excused day (illness, trip): it is left out of percentages and does not break streaks.
+    skipped = models.BooleanField(default=False)
 
     class Meta:
         unique_together = ("habit", "date")
@@ -54,4 +76,5 @@ class Check(models.Model):
         verbose_name_plural = "отметки"
 
     def __str__(self):
-        return f"{self.habit} · {self.date:%Y-%m-%d} · {'✓' if self.done else '✗'}"
+        mark = "✓" if self.done else ("–" if self.skipped else "✗")
+        return f"{self.habit} · {self.date:%Y-%m-%d} · {mark}"

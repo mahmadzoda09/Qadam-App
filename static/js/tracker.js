@@ -49,6 +49,13 @@
     modalText: document.getElementById('confirm-text'),
     modalOk: document.getElementById('confirm-ok'),
     modalCancel: document.getElementById('confirm-cancel'),
+    gridLegend: document.getElementById('grid-legend'),
+    scheduleModal: document.getElementById('schedule-modal'),
+    scheduleForm: document.getElementById('schedule-form'),
+    scheduleHabit: document.getElementById('schedule-habit'),
+    schedDays: document.getElementById('sched-days'),
+    schedWeekly: document.getElementById('sched-weekly'),
+    schedPerWeek: document.getElementById('sched-per-week'),
   };
 
   const charts = { bar: null, area: null, donut: null };
@@ -58,7 +65,20 @@
   // ------------------------------------------------------------------
 
   function normalizeHabit(h) {
-    return { id: h.id, emoji: h.emoji || '', name: h.name, color: h.color, order: h.order, checks: new Set(h.checks) };
+    return {
+      id: h.id, emoji: h.emoji || '', name: h.name, color: h.color, order: h.order,
+      schedule: h.schedule || 'daily',
+      weekdays: h.weekdays == null ? 127 : h.weekdays,
+      perWeek: h.per_week || 3,
+      scheduleLabel: h.schedule_label || '',
+      checks: new Set(h.checks),
+      skips: new Set(h.skips || []),
+    };
+  }
+
+  // Weekday habits are planned on some days only (bit 0 = вс … bit 6 = сб).
+  function isPlanned(habit, day) {
+    return habit.schedule !== 'weekdays' || Boolean(habit.weekdays & (1 << day.wd));
   }
 
   function esc(value) {
@@ -190,27 +210,43 @@
       ' (стрелки вверх/вниз)" title="Перетащите, чтобы изменить порядок">⋮⋮</button>' +
       '<span class="habit-dot" aria-hidden="true"></span>' +
       '<span class="habit-emoji" aria-hidden="true">' + esc(habit.emoji) + '</span>' +
-      '<span class="habit-name" title="Двойной клик — изменить">' + esc(habit.name) + '</span>' +
+      '<span class="habit-text"><span class="habit-name" title="Двойной клик — изменить">' + esc(habit.name) + '</span>' +
+      (habit.schedule !== 'daily' ? '<span class="habit-sched">' + esc(habit.scheduleLabel) + '</span>' : '') + '</span>' +
       '<span class="habit-actions">' +
+      '<button type="button" class="icon-btn sched" aria-label="Частота: ' + esc(habit.name) + '" title="Частота">⏱</button>' +
       '<a class="icon-btn open" href="' + habitUrl(urls.habit_page, habit.id) + '" aria-label="Страница привычки: ' + esc(habit.name) + '" title="Статистика привычки">↗</a>' +
       '<button type="button" class="icon-btn edit" aria-label="Изменить: ' + esc(habit.name) + '" title="Изменить">✎</button>' +
       '<button type="button" class="icon-btn del" aria-label="Удалить: ' + esc(habit.name) + '" title="Удалить">✕</button>' +
+      '<button type="button" class="icon-btn more" aria-haspopup="menu" aria-expanded="false" aria-label="Действия: ' + esc(habit.name) + '">⋯</button>' +
       '</span></div></th>';
     days.forEach(function (day) {
-      const checked = habit.checks.has(day.iso);
-      html += '<td class="cell ' + dayClasses(day) + '" style="--c:' + day.color + '">' +
-        '<input type="checkbox" class="chk" data-habit="' + habit.id + '" data-iso="' + day.iso + '"' +
-        ' aria-label="' + esc(dayAria(habit, day)) + '"' +
-        (checked ? ' checked' : '') + (day.is_future ? ' disabled' : '') + '></td>';
+      html += '<td class="cell ' + dayClasses(day, isPlanned(habit, day) ? '' : 'is-off') + '" style="--c:' + day.color + '">' +
+        cellInputHtml(habit, day) + '</td>';
     });
     html += '<td class="pct-col row-pct">' + rowPctHtml(habit.id) + '</td></tr>';
     return html;
   }
 
+  // Future days stay focusable (aria-disabled, not disabled) so they can be
+  // marked as skipped ahead of time; ticking them is blocked in the click handler.
+  function cellInputHtml(habit, day) {
+    const checked = habit.checks.has(day.iso);
+    const skipped = !checked && habit.skips.has(day.iso);
+    let label = dayAria(habit, day);
+    if (skipped) label += ', пропуск';
+    else if (!isPlanned(habit, day)) label += ', не по плану';
+    return '<input type="checkbox" class="chk' + (skipped ? ' is-skip' : '') + '" data-habit="' + habit.id +
+      '" data-iso="' + day.iso + '" aria-label="' + esc(label) + '"' +
+      (checked ? ' checked' : '') + (day.is_future ? ' aria-disabled="true"' : '') + '>';
+  }
+
   function rowPctHtml(habitId) {
     const info = state.stats.per_habit_percent.find(function (h) { return h.id === habitId; });
-    const value = info ? info.percent : 0;
-    return '<span class="row-pct-value">' + pct(value) + '</span>' +
+    if (!info || !info.possible) {
+      return '<span class="row-pct-value muted" title="Пока нечего считать">—</span>';
+    }
+    const value = info.percent;
+    return '<span class="row-pct-value" title="' + info.done + ' из ' + info.possible + '">' + pct(value) + '</span>' +
       '<span class="row-pct-track" aria-hidden="true"><span style="width:' + clampPct(value) + '%"></span></span>';
   }
 
@@ -219,6 +255,7 @@
     els.emptyState.hidden = hasHabits;
     els.gridWrap.hidden = !hasHabits;
     els.gridToolbar.hidden = !hasHabits;
+    els.gridLegend.hidden = !hasHabits;
     if (!hasHabits) {
       els.gridWrap.innerHTML = '';
       return;
@@ -253,7 +290,7 @@
     const addRow = '<tbody><tr class="add-row"><th class="sticky-col habit-cell" scope="row">' +
       '<form class="add-form" id="grid-add-form" autocomplete="off">' +
       '<input class="input emoji-input" name="emoji" maxlength="8" placeholder="🙂" aria-label="Эмодзи новой привычки">' +
-      '<input class="input name-input" name="name" maxlength="120" placeholder="+ Добавить привычку" aria-label="Название новой привычки" required>' +
+      '<input class="input name-input" name="name" maxlength="120" placeholder="Привычка" aria-label="Название новой привычки" required>' +
       '<button type="submit" class="btn btn-primary" aria-label="Добавить привычку">+</button>' +
       '</form></th><td colspan="' + (totalCols + 1) + '"></td></tr></tbody>';
 
@@ -271,9 +308,11 @@
   }
 
   // Footer cells are tinted by how much of the day's goal was done (0–4 steps).
+  // The goal is the habits planned and not skipped that day.
   function paintFooter() {
-    const goal = state.habits.length;
-    els.gridWrap.querySelectorAll('.done-cell').forEach(function (cell) {
+    const goals = state.stats.per_day_goal || [];
+    els.gridWrap.querySelectorAll('.done-cell').forEach(function (cell, i) {
+      const goal = goals[i] || 0;
       const n = parseInt(cell.textContent, 10);
       const level = !goal || isNaN(n) || n <= 0 ? 0 : Math.min(4, Math.ceil((n / goal) * 4));
       cell.dataset.level = level;
@@ -331,7 +370,8 @@
       els.pctBody.innerHTML = '<tr><td colspan="3" class="muted">Нет привычек</td></tr>';
     } else {
       els.pctBody.innerHTML = s.per_habit_percent.map(function (h) {
-        return '<tr><td><span class="pct-name" title="' + esc(h.name) + '">' + esc(h.emoji) + ' ' + esc(h.name) + '</span></td>' +
+        const sched = h.schedule && h.schedule !== 'каждый день' ? '<small class="pct-sched">' + esc(h.schedule) + '</small>' : '';
+        return '<tr><td><span class="pct-name" title="' + esc(h.name) + '">' + esc(h.emoji) + ' ' + esc(h.name) + '</span>' + sched + '</td>' +
           '<td class="pct-value">' + pct(h.percent) + '</td>' +
           '<td><div class="bar-track" role="progressbar" aria-label="' + esc(h.name) + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' +
           Math.round(h.percent) + '"><div class="bar-fill" style="width:' + clampPct(h.percent) + '%"></div></div></td></tr>';
@@ -538,8 +578,11 @@
     const iso = input.dataset.iso;
     const habit = findHabit(habitId);
     const done = input.checked;
+    const wasSkipped = Boolean(habit && habit.skips.has(iso));
 
     input.dataset.pending = '1';
+    if (habit) habit.skips.delete(iso);
+    input.classList.remove('is-skip');
     setLocalCheck(habit, iso, done);
     pop(input);
     bumpFooter(iso, done ? 1 : -1);
@@ -552,7 +595,11 @@
       applyStats(result.stats);
     } catch (error) {
       setLocalCheck(findHabit(habitId), iso, !done);
-      if (document.contains(input)) input.checked = !done;
+      if (wasSkipped && findHabit(habitId)) findHabit(habitId).skips.add(iso);
+      if (document.contains(input)) {
+        input.checked = !done;
+        input.classList.toggle('is-skip', wasSkipped);
+      }
       bumpFooter(iso, done ? -1 : 1);
       toast(error.message);
     } finally {
@@ -751,20 +798,24 @@
     saveOrder(currentRowIds(), before);
   }
 
+  // Move a row one place up (-1) or down (+1). Returns false at the edges.
+  function moveRow(row, delta) {
+    const before = currentRowIds();
+    if (delta < 0 && row.previousElementSibling) {
+      row.parentElement.insertBefore(row, row.previousElementSibling);
+    } else if (delta > 0 && row.nextElementSibling) {
+      row.parentElement.insertBefore(row.nextElementSibling, row);
+    } else {
+      return false;
+    }
+    saveOrder(currentRowIds(), before);
+    return true;
+  }
+
   function onHandleKey(e, handle) {
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
     e.preventDefault();
-    const row = handle.closest('.habit-row');
-    const before = currentRowIds();
-    if (e.key === 'ArrowUp' && row.previousElementSibling) {
-      row.parentElement.insertBefore(row, row.previousElementSibling);
-    } else if (e.key === 'ArrowDown' && row.nextElementSibling) {
-      row.parentElement.insertBefore(row.nextElementSibling, row);
-    } else {
-      return;
-    }
-    handle.focus();
-    saveOrder(currentRowIds(), before);
+    if (moveRow(handle.closest('.habit-row'), e.key === 'ArrowUp' ? -1 : 1)) handle.focus();
   }
 
   // ------------------------------------------------------------------
@@ -886,15 +937,244 @@
   }
 
   // ------------------------------------------------------------------
+  // Excused days: right click, or a long press on touch screens
+  // ------------------------------------------------------------------
+
+  const LONG_PRESS_MS = 500;
+  let press = null;              // {timer, x, y} while a finger rests on a cell
+  let lastSkipAt = 0;            // Android also fires contextmenu after a long press
+  let suppressNextClick = false; // the click that ends a long press must not tick
+  let futureHintShown = false;
+
+  function applyCellState(habit, iso, done, skipped) {
+    if (!habit) return;
+    if (done) habit.checks.add(iso); else habit.checks.delete(iso);
+    if (skipped) habit.skips.add(iso); else habit.skips.delete(iso);
+    const input = els.gridWrap.querySelector('.chk[data-habit="' + habit.id + '"][data-iso="' + iso + '"]');
+    const day = days.find(function (d) { return d.iso === iso; });
+    if (!input || !day) return;
+    const hadFocus = document.activeElement === input;
+    const cell = input.parentElement;
+    cell.innerHTML = cellInputHtml(habit, day);
+    if (hadFocus) cell.firstChild.focus({ preventScroll: true });
+  }
+
+  async function toggleSkip(input) {
+    if (input.dataset.pending) return;
+    const habit = findHabit(Number(input.dataset.habit));
+    if (!habit) return;
+    const iso = input.dataset.iso;
+    const skip = !habit.skips.has(iso);
+    const wasDone = habit.checks.has(iso);
+    lastSkipAt = Date.now();
+    if (navigator.vibrate) navigator.vibrate(20);
+    applyCellState(habit, iso, wasDone && !skip, skip);
+    try {
+      const result = await api(urls.toggle, { habit_id: habit.id, date: iso, skip: skip });
+      applyCellState(findHabit(habit.id), iso, result.done, result.skipped);
+      applyStats(result.stats);
+      toast(skip ? 'Пропуск: этот день не считается в процентах.' : 'Пропуск снят.', 'info');
+    } catch (error) {
+      applyCellState(findHabit(habit.id), iso, wasDone, !skip);
+      toast(error.message);
+    }
+  }
+
+  function cancelPress(e) {
+    if (!press) return;
+    if (e.type === 'pointermove' && Math.hypot(e.clientX - press.x, e.clientY - press.y) < 10) return;
+    clearTimeout(press.timer);
+    press = null;
+  }
+
+  // ------------------------------------------------------------------
+  // Schedule dialog
+  // ------------------------------------------------------------------
+
+  const WEEKDAY_NAMES = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
+  const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0]; // Monday-first, as people read a week
+  const WORKDAYS = 62; // пн–пт
+  els.schedDays.innerHTML = WEEKDAY_ORDER.map(function (i) {
+    return '<button type="button" class="sched-day" data-wd="' + i + '" aria-pressed="false">' + WEEKDAY_NAMES[i] + '</button>';
+  }).join('');
+
+  function openSchedule(row) {
+    const habit = row && findHabit(Number(row.dataset.id));
+    if (!habit) return;
+    const form = els.scheduleForm;
+    const submit = form.querySelector('[type="submit"]');
+    let mask = habit.schedule === 'weekdays' ? habit.weekdays : WORKDAYS;
+    let perWeek = habit.perWeek;
+
+    els.scheduleHabit.textContent = (habit.emoji ? habit.emoji + ' ' : '') + habit.name;
+    form.elements.schedule.value = habit.schedule;
+
+    function sync() {
+      const mode = form.elements.schedule.value;
+      els.schedDays.classList.toggle('is-active', mode === 'weekdays');
+      els.schedWeekly.classList.toggle('is-active', mode === 'weekly');
+      els.schedDays.querySelectorAll('.sched-day').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(Boolean(mask & (1 << Number(b.dataset.wd)))));
+        b.disabled = mode !== 'weekdays';
+      });
+      els.schedWeekly.querySelectorAll('button').forEach(function (b) { b.disabled = mode !== 'weekly'; });
+      els.schedPerWeek.textContent = perWeek;
+    }
+
+    function close() {
+      els.scheduleModal.hidden = true;
+      els.scheduleModal.removeEventListener('click', onClick);
+      form.removeEventListener('change', sync);
+      form.removeEventListener('submit', onSubmit);
+      document.removeEventListener('keydown', onKey, true);
+      focusRow(habit.id, '.sched');
+    }
+
+    function onClick(e) {
+      if (e.target === els.scheduleModal || e.target.closest('#schedule-cancel')) { close(); return; }
+      const dayBtn = e.target.closest('.sched-day');
+      if (dayBtn && !dayBtn.disabled) {
+        const bit = 1 << Number(dayBtn.dataset.wd);
+        if (mask !== bit) mask ^= bit; // at least one day stays on
+        sync();
+      }
+      const step = e.target.closest('[data-step]');
+      if (step && !step.disabled) {
+        perWeek = Math.min(7, Math.max(1, perWeek + Number(step.dataset.step)));
+        sync();
+      }
+    }
+
+    function onKey(e) {
+      if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+      if (e.key !== 'Tab') return;
+      // Keep focus inside the dialog.
+      const stops = Array.from(form.querySelectorAll('input[name="schedule"]:checked, button:not(:disabled)'));
+      const index = stops.indexOf(document.activeElement);
+      const next = e.shiftKey ? (index <= 0 ? stops.length - 1 : index - 1) : (index + 1) % stops.length;
+      e.preventDefault();
+      stops[next].focus();
+    }
+
+    async function onSubmit(e) {
+      e.preventDefault();
+      const payload = { schedule: form.elements.schedule.value };
+      if (payload.schedule === 'weekdays') payload.weekdays = mask;
+      if (payload.schedule === 'weekly') payload.per_week = perWeek;
+      submit.disabled = true;
+      try {
+        const result = await api(habitUrl(urls.update, habit.id), payload);
+        const fresh = normalizeHabit(result.habit);
+        state.habits = state.habits.map(function (h) { return h.id === fresh.id ? fresh : h; });
+        state.stats = result.stats;
+        close();
+        renderGrid();
+        applyStats(result.stats);
+        toast('Частота: ' + fresh.scheduleLabel, 'ok');
+      } catch (error) {
+        toast(error.message);
+      } finally {
+        submit.disabled = false;
+      }
+    }
+
+    els.scheduleModal.addEventListener('click', onClick);
+    form.addEventListener('change', sync);
+    form.addEventListener('submit', onSubmit);
+    document.addEventListener('keydown', onKey, true);
+    sync();
+    els.scheduleModal.hidden = false;
+    form.querySelector('input[name="schedule"]:checked').focus();
+  }
+
+  // ------------------------------------------------------------------
+  // Row menu (touch screens)
+  // ------------------------------------------------------------------
+
+  const rowMenu = document.getElementById('row-menu');
+  let menuButton = null;
+
+  function closeRowMenu(restoreFocus) {
+    if (!menuButton) return;
+    rowMenu.hidden = true;
+    menuButton.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && document.contains(menuButton)) menuButton.focus({ preventScroll: true });
+    menuButton = null;
+  }
+
+  function openRowMenu(button) {
+    if (menuButton === button) { closeRowMenu(true); return; }
+    closeRowMenu(false);
+    menuButton = button;
+    button.setAttribute('aria-expanded', 'true');
+    const row = button.closest('.habit-row');
+    rowMenu.querySelector('[data-action="up"]').disabled = !row.previousElementSibling;
+    rowMenu.querySelector('[data-action="down"]').disabled = !row.nextElementSibling;
+    rowMenu.hidden = false;
+    const r = button.getBoundingClientRect();
+    const w = rowMenu.offsetWidth;
+    const h = rowMenu.offsetHeight;
+    rowMenu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
+    rowMenu.style.top = (r.bottom + h + 8 > window.innerHeight ? r.top - h - 4 : r.bottom + 4) + 'px';
+    rowMenu.querySelector('button:not(:disabled)').focus({ preventScroll: true });
+  }
+
+  rowMenu.addEventListener('click', function (e) {
+    const item = e.target.closest('[data-action]');
+    if (!item || !menuButton) return;
+    const row = menuButton.closest('.habit-row');
+    closeRowMenu(false);
+    const action = item.dataset.action;
+    if (action === 'up' || action === 'down') {
+      moveRow(row, action === 'up' ? -1 : 1);
+      row.scrollIntoView({ block: 'nearest' });
+      const more = row.querySelector('.icon-btn.more');
+      if (more) more.focus({ preventScroll: true });
+    } else if (action === 'sched') openSchedule(row);
+    else if (action === 'open') window.location.href = habitUrl(urls.habit_page, Number(row.dataset.id));
+    else if (action === 'edit') startEdit(row);
+    else if (action === 'del') deleteHabit(row);
+  });
+  rowMenu.addEventListener('keydown', function (e) {
+    const items = Array.from(rowMenu.querySelectorAll('button:not(:disabled)'));
+    const index = items.indexOf(document.activeElement);
+    if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); closeRowMenu(true); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); items[(index + 1) % items.length].focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); items[(index - 1 + items.length) % items.length].focus(); }
+  });
+  document.addEventListener('pointerdown', function (e) {
+    if (menuButton && !rowMenu.contains(e.target) && !menuButton.contains(e.target)) closeRowMenu(false);
+  });
+  window.addEventListener('scroll', function () { closeRowMenu(false); }, true);
+  window.addEventListener('resize', function () { closeRowMenu(false); });
+
+  // ------------------------------------------------------------------
   // Events
   // ------------------------------------------------------------------
 
   els.gridWrap.addEventListener('click', function (e) {
     const chk = e.target.closest('.chk');
+    if (chk && suppressNextClick) {
+      suppressNextClick = false;
+      e.preventDefault();
+      return;
+    }
     if (chk && chk.dataset.pending) {
       e.preventDefault(); // ignore clicks while the previous toggle is in flight
       return;
     }
+    if (chk && chk.getAttribute('aria-disabled') === 'true') {
+      e.preventDefault();
+      if (!futureHintShown) {
+        futureHintShown = true;
+        toast('Будущий день отметить нельзя. Пропуск заранее — правый клик или долгое нажатие.', 'info');
+      }
+      return;
+    }
+    const moreBtn = e.target.closest('.icon-btn.more');
+    if (moreBtn) { openRowMenu(moreBtn); return; }
+    const schedBtn = e.target.closest('.icon-btn.sched');
+    if (schedBtn) { openSchedule(schedBtn.closest('.habit-row')); return; }
     const editBtn = e.target.closest('.icon-btn.edit');
     if (editBtn) { startEdit(editBtn.closest('.habit-row')); return; }
     const delBtn = e.target.closest('.icon-btn.del');
@@ -916,6 +1196,29 @@
   els.gridWrap.addEventListener('pointerdown', function (e) {
     const handle = e.target.closest('.drag-handle');
     if (handle) onDragStart(e, handle);
+    const chk = e.target.closest('.chk');
+    if (!chk || e.pointerType === 'mouse') return;
+    suppressNextClick = false;
+    if (press) clearTimeout(press.timer);
+    press = {
+      x: e.clientX,
+      y: e.clientY,
+      timer: setTimeout(function () {
+        press = null;
+        suppressNextClick = true;
+        toggleSkip(chk);
+      }, LONG_PRESS_MS),
+    };
+  });
+  ['pointerup', 'pointercancel', 'pointermove'].forEach(function (type) {
+    els.gridWrap.addEventListener(type, cancelPress);
+  });
+  els.gridWrap.addEventListener('contextmenu', function (e) {
+    const chk = e.target.closest('.chk');
+    if (!chk) return;
+    e.preventDefault();
+    if (Date.now() - lastSkipAt < 800) return; // the long press already did it
+    toggleSkip(chk);
   });
   els.gridWrap.addEventListener('pointermove', onDragMove);
   els.gridWrap.addEventListener('pointerup', onDragEnd);

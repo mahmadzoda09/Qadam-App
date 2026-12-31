@@ -107,9 +107,9 @@ All API endpoints are `POST`, JSON, CSRF‑protected and login‑required. Error
 
 | Endpoint | Body | Response |
 |---|---|---|
-| `/api/check/toggle/` | `{habit_id, date, done?}` — without `done` it flips, with `done: true/false` it sets that value | `{done, stats}` |
+| `/api/check/toggle/` | `{habit_id, date, done?, skip?}` — without `done` it flips, with `done: true/false` it sets that value; `skip: true/false` marks/unmarks an excused day | `{done, skipped, stats, habit}` |
 | `/api/habit/create/` | `{month_id, emoji, name}` | `{habit, stats}` (201) |
-| `/api/habit/<id>/update/` | `{emoji?, name?}` | `{habit}` |
+| `/api/habit/<id>/update/` | `{emoji?, name?, schedule?, weekdays?, per_week?}` — `schedule` is `daily`, `weekdays` (bit mask, bit 0 = вс … bit 6 = сб) or `weekly` (`per_week` 1–7) | `{habit, stats}` |
 | `/api/habit/<id>/delete/` | – | `{stats}` |
 | `/api/habit/reorder/` | `{month_id, ordered_ids[]}` | `{ok}` |
 | `/api/month/<id>/copy-habits/` | – | `{habits, copied, stats}` |
@@ -140,19 +140,30 @@ the site but won't install it. For a test on a real phone use an HTTPS tunnel, e
 - **Weeks.** Blocks are fixed 7‑day chunks: days 1–7 = "Неделя 1", 8–14, 15–21, 22–28, and
   29–31 = "Доп". "Weeks start on Sunday" only sets the weekday labels (вс пн вт ср чт пт сб).
   A 28‑day February has no "Доп" block.
-- **Percentages** count only days ≤ today. A day's denominator is the number of habits that
-  exist now (habits have no start date). Values are rounded to 0.1 in the API and to whole
-  numbers in the UI. A zero denominator gives 0.
-- **Cumulative series:** on day *d* it is the done count for days 1..d ÷ (habits × d).
+- **Percentages** count only days ≤ today, as done ÷ possible summed over habits (habits
+  have no start date). Values are rounded to 0.1 in the API and to whole numbers in the UI.
+  A zero denominator gives 0.
+- **Schedules.** A *daily* habit can be done every day; a *weekdays* habit only on its
+  planned weekdays (ticks on other days show in the grid but do not count). A *weekly* habit
+  ("N times a week") needs `round(N × usable days ÷ 7)` ticks per 7‑day block; extra ticks
+  are capped, and a block still in progress only counts a miss once the target can no
+  longer be met.
+- **Skipped days** (`Check.skipped`, set by right click / long press) are left out of every
+  percentage, shrink a weekly target, and neither extend nor break a streak. Days a habit is
+  not planned are neutral for streaks too. Skips may be set ahead of time; ticks may not.
+- **Cumulative series:** on day *d* it is done ÷ possible as of day *d*.
   Future days are `null` (not drawn).
-- **Week %:** done ÷ (habits × days of the block up to today). A block that is entirely in
+- **Week %:** done ÷ possible within the block up to today. A block that is entirely in
   the future shows 0%.
 - **Toggling** flips `Check.done` on an existing row, or creates a row with `done=True`.
-  Only `done=True` rows count.
-- **Future dates** are rejected with 400. A date outside the habit's month is also 400.
+  Ticking a skipped day clears the skip. Only `done=True` rows count as done.
+- **Future dates** are rejected with 400 (except `skip`). A date outside the habit's month is also 400.
   Another user's habit or month gives 404. Anonymous API calls get a JSON 403.
-- **Copy habits** copies emoji, name and order from the previous calendar month, never
-  checks. Habits whose name already exists in the target month are skipped. If the
+- **Carry‑over.** The first time a month is opened empty, it gets the habits (with their
+  schedules) of the latest earlier month that has any. `Month.carry_checked` makes this a
+  one‑time step, so a month emptied on purpose stays empty.
+- **Copy habits** copies emoji, name, order and schedule from the latest earlier month that
+  has habits, never checks. Habits whose name already exists in the target month are skipped. If the
   target is empty, the original `order` values are kept; otherwise copies are appended.
   If the previous month has no habits, the API returns 400 with a message (shown as a toast).
 - **"Добавить примеры"** needed an endpoint that the spec didn't list:

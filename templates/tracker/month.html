@@ -6,16 +6,13 @@
 
   <!-- A) Header -->
   <section class="month-header" aria-label="Месяц">
-    <div class="month-nav">
-      <a class="btn btn-icon" href="{{ prev_url }}" aria-label="Предыдущий месяц" title="Предыдущий месяц"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></a>
-      <h1 class="month-title">{{ label }}</h1>
-      <a class="btn btn-icon" href="{{ next_url }}" aria-label="Следующий месяц" title="Следующий месяц"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></a>
-    </div>
+    <h1 class="month-title">{{ label }}</h1>
     <div class="month-actions">
       <span class="today-chip">Сегодня: <b>{{ today_label }}</b></span>
       <button type="button" class="btn btn-outline" id="copy-habits"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>Скопировать привычки из прошлого месяца</button>
     </div>
   </section>
+  {% include "tracker/_month_pager.html" %}
 
   <div class="layout">
 
@@ -82,6 +79,10 @@
         <span class="muted small grid-hint">или потяните за правый край колонки</span>
       </div>
       <div class="grid-wrap" id="grid-wrap" tabindex="-1"></div>
+      <p class="grid-legend" id="grid-legend" hidden>
+        <span class="legend-item"><span class="legend-chip is-skip" aria-hidden="true"></span><span><b>Пропуск</b>: правый клик или долгое нажатие на клетку. Болезнь, поездка: день не считается в процентах и не обрывает серию.</span></span>
+        <span class="legend-item"><span class="legend-chip is-off" aria-hidden="true"></span><span><b>Не по плану</b>: дни, когда привычка не запланирована. Частота — кнопка ⏱ (на телефоне — в меню ⋯).</span></span>
+      </p>
     </section>
 
     <!-- D) Habit summary under the grid -->
@@ -111,6 +112,41 @@
       <button type="button" class="btn btn-danger" id="confirm-ok">Удалить</button>
     </div>
   </div>
+</div>
+
+<!-- Row menu on touch screens: one "⋯" button instead of four small ones -->
+<div class="row-menu panel" id="row-menu" role="menu" hidden>
+  <button type="button" role="menuitem" data-action="up">↑ Выше</button>
+  <button type="button" role="menuitem" data-action="down">↓ Ниже</button>
+  <button type="button" role="menuitem" data-action="sched">⏱ Частота</button>
+  <button type="button" role="menuitem" data-action="open">↗ Статистика</button>
+  <button type="button" role="menuitem" data-action="edit">✎ Изменить</button>
+  <button type="button" role="menuitem" data-action="del" class="danger">✕ Удалить</button>
+</div>
+
+<!-- Habit schedule dialog -->
+<div class="modal-backdrop" id="schedule-modal" hidden>
+  <form class="modal panel schedule-form" id="schedule-form" role="dialog" aria-modal="true" aria-labelledby="schedule-title" autocomplete="off">
+    <h2 id="schedule-title">Частота</h2>
+    <p class="muted" id="schedule-habit"></p>
+    <fieldset class="sched-options">
+      <legend class="visually-hidden">Как часто</legend>
+      <label class="sched-option"><input type="radio" name="schedule" value="daily"><span><b>Каждый день</b></span></label>
+      <label class="sched-option"><input type="radio" name="schedule" value="weekdays"><span><b>По дням недели</b><small>Остальные дни не считаются</small></span></label>
+      <div class="sched-days" id="sched-days" role="group" aria-label="Дни недели"></div>
+      <label class="sched-option"><input type="radio" name="schedule" value="weekly"><span><b>Несколько раз в неделю</b><small>В любые дни, засчитывается неделя</small></span></label>
+      <div class="sched-weekly" id="sched-weekly">
+        <button type="button" class="btn btn-icon" data-step="-1" aria-label="Меньше">−</button>
+        <output id="sched-per-week" aria-live="polite">3</output>
+        <button type="button" class="btn btn-icon" data-step="1" aria-label="Больше">+</button>
+        <span class="muted">раз в неделю</span>
+      </div>
+    </fieldset>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-ghost" id="schedule-cancel">Отмена</button>
+      <button type="submit" class="btn btn-primary">Сохранить</button>
+    </div>
+  </form>
 </div>
 
 {{ page_data|json_script:"page-data" }}

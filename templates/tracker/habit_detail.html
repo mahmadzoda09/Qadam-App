@@ -8,13 +8,17 @@
   <span class="habit-hero-emoji" aria-hidden="true">{{ habit.emoji|default:"•" }}</span>
   <div>
     <h1 class="habit-hero-name">{{ habit.name }}</h1>
-    <p class="muted">{{ month_label }}</p>
+    <p class="muted">{{ month_label }} · {{ schedule }}</p>
   </div>
 </section>
 
 <div class="summary-row">
   <div class="panel kpi"><span class="kpi-label">Выполнение</span><span class="kpi-value" id="h-percent">{{ percent|floatformat:0 }}%</span></div>
-  <div class="panel kpi"><span class="kpi-label">Отмечено дней</span><span class="kpi-value"><span id="h-done">{{ done }}</span><small> / {{ possible }}</small></span></div>
+  <div class="panel kpi">
+    <span class="kpi-label">Отмечено</span>
+    <span class="kpi-value"><span id="h-done">{{ done }}</span><small> / <span id="h-possible">{{ possible }}</span></small></span>
+    <span class="kpi-delta muted" id="h-skipped-line"{% if not skipped %} hidden{% endif %}>пропусков: <span id="h-skipped">{{ skipped }}</span></span>
+  </div>
   <div class="panel kpi"><span class="kpi-label">Текущая серия</span><span class="kpi-value" id="h-current">{{ current_streak }}</span></div>
   <div class="panel kpi"><span class="kpi-label">Лучшая серия</span><span class="kpi-value" id="h-best">{{ best_streak }}</span></div>
 </div>
@@ -22,18 +26,18 @@
 <div class="detail-layout">
   <section class="panel">
     <h2 class="panel-title">Календарь</h2>
-    <p class="muted small">Отмечайте дни прямо здесь — изменения сохраняются сразу.</p>
-    <table class="calendar" id="calendar" data-possible="{{ possible }}" style="--hc: {{ habit_color }}">
+    <p class="muted small">Отмечайте дни прямо здесь — изменения сохраняются сразу. Правый клик или долгое нажатие — пропуск (болезнь, поездка).</p>
+    <table class="calendar" id="calendar" style="--hc: {{ habit_color }}">
       <thead><tr>{% for w in weekdays %}<th scope="col">{{ w }}</th>{% endfor %}</tr></thead>
       <tbody>
         {% for week in weeks %}
           <tr>
             {% for cell in week %}
               {% if cell %}
-                <td class="{% if cell.today %}is-today{% endif %}" style="--c: {{ cell.color }}">
+                <td class="{% if cell.today %}is-today{% endif %}{% if cell.off %} is-off{% endif %}" style="--c: {{ cell.color }}">
                   <label class="cal-day">
                     <span class="cal-num">{{ cell.day }}</span>
-                    <input type="checkbox" class="chk" data-habit="{{ habit.id }}" data-iso="{{ cell.iso }}" data-day="{{ cell.day }}"
+                    <input type="checkbox" class="chk{% if cell.skip %} is-skip{% endif %}" data-habit="{{ habit.id }}" data-iso="{{ cell.iso }}" data-day="{{ cell.day }}"
                            aria-label="{{ cell.aria }}"{% if cell.done %} checked{% endif %}{% if cell.future %} disabled{% endif %}>
                   </label>
                 </td>

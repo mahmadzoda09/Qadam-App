@@ -5,6 +5,7 @@ import json
 from functools import wraps
 
 from django.contrib.auth.decorators import login_required
+from django.core.paginator import Paginator
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -42,8 +43,6 @@ def month_detail(request, year, month):
     except ValueError:
         raise Http404("Нет такого месяца") from None
     today = timezone.localdate()
-    prev_y, prev_m = services.adjacent_month(year, month, -1)
-    next_y, next_m = services.adjacent_month(year, month, 1)
     urls = {
         "toggle": reverse("tracker:api_toggle"),
         "create": reverse("tracker:api_habit_create"),
@@ -57,8 +56,7 @@ def month_detail(request, year, month):
     context = {
         "month": month_obj,
         "label": services.month_label(year, month),
-        "prev_url": reverse("tracker:month_detail", args=[prev_y, prev_m]),
-        "next_url": reverse("tracker:month_detail", args=[next_y, next_m]),
+        "pager": _pager(request, "month_detail", year, month),
         "today_label": f"{today.day} {services.RU_MONTHS_GENITIVE[today.month - 1]}",
         "page_data": services.build_page_payload(month_obj, today, urls),
     }
@@ -72,13 +70,44 @@ def _month_or_404(user, year, month):
         raise Http404("Нет такого месяца") from None
 
 
-def _nav(name, year, month):
-    prev_y, prev_m = services.adjacent_month(year, month, -1)
-    next_y, next_m = services.adjacent_month(year, month, 1)
-    return (
-        reverse(name, args=[prev_y, prev_m]),
-        reverse(name, args=[next_y, next_m]),
-    )
+# Pages the month switcher can point at (also the whitelist for month_jump).
+PAGER_PAGES = {
+    "month_detail": "tracker:month_detail",
+    "habits": "tracker:habits",
+    "report": "tracker:report",
+}
+MONTHS_PER_PAGE = 12
+
+
+def _pager(request, page, year, month):
+    """Context for templates/tracker/_month_pager.html."""
+    name = PAGER_PAGES[page]
+    today = timezone.localdate()
+    items = services.month_pager(request.user, year, month, today)
+    for item in items:
+        item["url"] = reverse(name, args=[item["year"], item["month"]])
+    radius = services.PAGER_RADIUS
+    is_today_month = (year, month) == (today.year, today.month)
+    return {
+        "items": items,
+        "prev_url": items[radius - 1]["url"],
+        "next_url": items[radius + 1]["url"],
+        "today_url": None if is_today_month else reverse(name, args=[today.year, today.month]),
+        "page": page,
+        "value": f"{year:04d}-{month:02d}",
+    }
+
+
+@login_required
+def month_jump(request):
+    """Open the month picked in the switcher (?to=YYYY-MM&page=...); works without JS."""
+    name = PAGER_PAGES.get(request.GET.get("page"), "tracker:month_detail")
+    try:
+        year, month = (int(part) for part in request.GET.get("to", "").split("-"))
+        services.validate_year_month(year, month)
+    except ValueError:
+        return redirect("tracker:index")
+    return redirect(name, year=year, month=month)
 
 
 @login_required
@@ -126,12 +155,10 @@ def habits_index(request):
 def habits_page(request, year, month):
     """All habits of a month as cards with %, streaks and a day strip."""
     month_obj = _month_or_404(request.user, year, month)
-    prev_url, next_url = _nav("tracker:habits", year, month)
     context = {
         "month": month_obj,
         "label": services.month_label(year, month),
-        "prev_url": prev_url,
-        "next_url": next_url,
+        "pager": _pager(request, "habits", year, month),
         **services.habits_overview(month_obj, timezone.localdate()),
     }
     return render(request, "tracker/habits.html", context)
@@ -159,7 +186,6 @@ def report_page(request, year, month):
         report = services.build_report(request.user, year, month, timezone.localdate())
     except ValueError:
         raise Http404("Нет такого месяца") from None
-    prev_url, next_url = _nav("tracker:report", year, month)
     chart_data = {
         "trend": report["trend"],
         "weekday_labels": report["weekday_labels"],
@@ -170,8 +196,7 @@ def report_page(request, year, month):
     }
     context = {
         **report,
-        "prev_url": prev_url,
-        "next_url": next_url,
+        "pager": _pager(request, "report", year, month),
         "csv_url": reverse("tracker:report_csv", args=[year, month]),
         "chart_data": chart_data,
     }
@@ -192,10 +217,15 @@ def report_csv(request, year, month):
 
 @login_required
 def month_list(request):
-    """All months of the user with completion %."""
+    """All months of the user with completion %, 12 per page (?page=N)."""
     today = timezone.localdate()
+    queryset = services.month_queryset().filter(user=request.user).order_by("-year", "-month")
+    paginator = Paginator(queryset, MONTHS_PER_PAGE)
+    page_obj = paginator.get_page(request.GET.get("page"))
     context = {
-        "months": services.month_summaries(request.user, today),
+        "months": services.month_summaries(request.user, today, page_obj.object_list),
+        "page_obj": page_obj,
+        "page_range": paginator.get_elided_page_range(page_obj.number, on_each_side=1, on_ends=1),
         "current_url": reverse("tracker:index"),
     }
     return render(request, "tracker/months.html", context)
@@ -237,11 +267,22 @@ def _stats(request, month_id):
 
 @json_api
 def api_toggle(request, data):
-    done, month_id = services.toggle_check(
-        request.user, data.get("habit_id"), data.get("date"), timezone.localdate(), data.get("done")
+    """Tick/untick a day ("done" sets it exactly), or mark it excused with "skip"."""
+    today = timezone.localdate()
+    check, month_id = services.toggle_check(
+        request.user, data.get("habit_id"), data.get("date"), today, data.get("done"), data.get("skip")
     )
-    _, stats = _stats(request, month_id)
-    return JsonResponse({"done": done, "stats": stats})
+    month = services.load_month(request.user, month_id)
+    stats = services.compute_month_stats(month, today)
+    habit = next(h for h in month.habits.all() if h.id == check.habit_id)
+    grid = services.build_month_grid(month.year, month.month)
+    summary = services.habit_summary(habit, grid, stats["counted_days"])
+    return JsonResponse({
+        "done": check.done,
+        "skipped": check.skipped,
+        "stats": stats,
+        "habit": services.summary_payload(summary),
+    })
 
 
 @json_api
@@ -256,7 +297,9 @@ def api_habit_create(request, data):
 @json_api
 def api_habit_update(request, data, habit_id):
     habit = services.update_habit(request.user, habit_id, data)
-    return JsonResponse({"habit": services.serialize_habit(habit)})
+    month, stats = _stats(request, habit.month_id)
+    habit = next(h for h in month.habits.all() if h.id == habit.id)
+    return JsonResponse({"habit": services.serialize_habit(habit), "stats": stats})
 
 
 @json_api

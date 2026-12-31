@@ -2,16 +2,13 @@
 {% block title %}Привычки · {{ label }} · Qadam{% endblock %}
 {% block content %}
 <section class="month-header" aria-label="Месяц">
-  <div class="month-nav">
-    <a class="btn btn-icon" href="{{ prev_url }}" aria-label="Предыдущий месяц"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></a>
-    <h1 class="month-title">Привычки · {{ label }}</h1>
-    <a class="btn btn-icon" href="{{ next_url }}" aria-label="Следующий месяц"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></a>
-  </div>
+  <h1 class="month-title">Привычки · {{ label }}</h1>
   <div class="month-actions">
     <a class="btn btn-outline" href="{% url 'tracker:month_detail' month.year month.month %}">Открыть трекер</a>
     <a class="btn btn-outline" href="{% url 'tracker:report' month.year month.month %}">Отчёт за месяц</a>
   </div>
 </section>
+{% include "tracker/_month_pager.html" %}
 
 {% if cards %}
   <div class="summary-row">
@@ -32,7 +29,7 @@
         </div>
         <div class="habit-card-percent">
           <span>{{ card.percent|floatformat:0 }}%</span>
-          <small class="muted">{{ card.done }} из {{ card.possible }} дн.</small>
+          <small class="muted">{{ card.done }} из {{ card.possible }}{% if card.skipped %} · пропусков: {{ card.skipped }}{% endif %} · {{ card.schedule }}</small>
         </div>
         <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width: {{ card.percent|stringformat:'s' }}%"></div></div>
         <div class="habit-card-streaks">
@@ -41,8 +38,8 @@
         </div>
         <div class="day-strip" aria-label="Дни месяца">
           {% for d in card.strip %}
-            <span class="day-dot{% if d.done %} is-done{% endif %}{% if d.future %} is-future{% endif %}"
-                  style="--c: {{ d.color }}" title="{{ d.day }}{% if d.done %} ✓{% endif %}"></span>
+            <span class="day-dot{% if d.done %} is-done{% elif d.skip %} is-skip{% elif d.off %} is-off{% endif %}{% if d.future %} is-future{% endif %}"
+                  style="--c: {{ d.color }}" title="{{ d.day }}{% if d.done %} ✓{% elif d.skip %} · пропуск{% elif d.off %} · не по плану{% endif %}"></span>
           {% endfor %}
         </div>
         <a class="habit-card-link" href="{% url 'tracker:habit_detail' card.habit.id %}">Подробнее →</a>

@@ -1,0 +1,31 @@
+{% load static %}
+{# Month switcher: arrows, neighbouring months (7 on desktop, 3 on phones), "today" and a month picker. #}
+<nav class="month-pager no-print" aria-label="Переключение месяцев">
+  <div class="pager-main">
+    <a class="btn btn-icon pager-arrow" href="{{ pager.prev_url }}" rel="prev" aria-label="Предыдущий месяц" title="Предыдущий месяц"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></a>
+    <ol class="pager-strip">
+      {% for item in pager.items %}
+        <li class="pager-dist-{{ item.dist }}">
+          <a class="pager-month{% if item.current %} is-current{% endif %}{% if item.is_today %} is-today{% endif %}"
+             href="{{ item.url }}"{% if item.current %} aria-current="page"{% endif %}
+             aria-label="{{ item.label }}{% if item.is_today %}, текущий месяц{% endif %}{% if item.has_habits %}, есть привычки{% endif %}">
+            <span class="pager-name">{{ item.short }}</span>
+            <span class="pager-year">{{ item.year }}</span>
+            <span class="pager-dot{% if item.has_habits %} is-on{% endif %}" aria-hidden="true"></span>
+          </a>
+        </li>
+      {% endfor %}
+    </ol>
+    <a class="btn btn-icon pager-arrow" href="{{ pager.next_url }}" rel="next" aria-label="Следующий месяц" title="Следующий месяц"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></a>
+  </div>
+  <div class="pager-extra">
+    {% if pager.today_url %}<a class="btn btn-sm btn-outline" href="{{ pager.today_url }}">Сегодня</a>{% endif %}
+    <form class="pager-jump" method="get" action="{% url 'tracker:month_jump' %}">
+      <input type="hidden" name="page" value="{{ pager.page }}">
+      <label class="visually-hidden" for="pager-to">Перейти к месяцу</label>
+      <input class="input pager-input" type="month" id="pager-to" name="to" value="{{ pager.value }}" min="1900-01" max="2200-12" required>
+      <button type="submit" class="btn btn-sm pager-go">Перейти</button>
+    </form>
+  </div>
+</nav>
+<script src="{% static 'js/pager.js' %}" defer></script>

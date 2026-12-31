@@ -9,6 +9,7 @@ urlpatterns = [
     path("today/", views.today_page, name="today"),
     path("month/<int:year>/<int:month>/", views.month_detail, name="month_detail"),
     path("months/", views.month_list, name="month_list"),
+    path("month/jump/", views.month_jump, name="month_jump"),
     path("habits/", views.habits_index, name="habits_index"),
     path("habits/<int:year>/<int:month>/", views.habits_page, name="habits"),
     path("habit/<int:habit_id>/", views.habit_page, name="habit_detail"),

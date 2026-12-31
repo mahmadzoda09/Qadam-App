@@ -76,7 +76,8 @@ class HabitAndReportPagesTests(TestCase):
         self.assertEqual(sum(report["weekday_percent"]) > 0, True)
 
     def test_report_for_empty_month(self):
-        response = self.client.get(reverse("tracker:report", args=[2031, 1]))
+        # A month before any habits: nothing to carry over, so it stays empty.
+        response = self.client.get(reverse("tracker:report", args=[2020, 1]))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "отчёт пока пуст")
 

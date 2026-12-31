@@ -13,6 +13,7 @@
   const list = document.getElementById('today-list');
   const items = list ? Array.from(list.querySelectorAll('.today-item')) : [];
   const doneEl = document.getElementById('today-done');
+  const dueEl = document.getElementById('today-due');
   const progress = document.getElementById('today-progress');
   const barFill = document.getElementById('today-bar-fill');
   const allDone = document.getElementById('today-all-done');
@@ -132,24 +133,73 @@
   function setState(item, done) {
     item.classList.toggle('is-done', done);
     item.setAttribute('aria-pressed', done ? 'true' : 'false');
+    if (done) setSkipped(item, false); // ticking a skipped day clears the skip
+    const streakEl = item.querySelector('.today-streak b');
     const streak = Number(item.dataset.streak) + (done ? 1 : 0);
-    item.querySelector('.today-streak b').textContent = streak;
-    item.classList.toggle('is-hot', streak >= 3);
+    if (streakEl) streakEl.textContent = streak;
+    item.classList.toggle('is-hot', Boolean(streakEl) && streak >= 3);
+    const week = item.querySelector('.today-week');
+    if (week) week.querySelector('b').textContent = Number(week.dataset.done) + (done ? 1 : 0);
+  }
+
+  function setSkipped(item, skipped) {
+    item.classList.toggle('is-skip', skipped);
+    item.dataset.due = !skipped && item.dataset.planned === '1' ? '1' : '0';
+  }
+
+  function dueItems() {
+    return items.filter(function (i) { return i.dataset.due === '1'; });
   }
 
   function setQueued(item, queued) {
     item.classList.toggle('is-queued', queued);
   }
 
+  // Progress counts the habits due today: planned and not skipped.
   function updateSummary() {
     if (!items.length) return;
-    const done = items.filter(function (i) { return i.classList.contains('is-done'); }).length;
+    const due = dueItems();
+    const done = due.filter(function (i) { return i.classList.contains('is-done'); }).length;
     doneEl.textContent = done;
+    dueEl.textContent = due.length;
     progress.setAttribute('aria-valuenow', done);
-    barFill.style.width = (done * 100 / items.length) + '%';
-    allDone.hidden = done !== items.length;
-    if (lastDone !== null && done === items.length && lastDone < done) confetti();
+    progress.setAttribute('aria-valuemax', due.length);
+    barFill.style.width = (due.length ? done * 100 / due.length : 0) + '%';
+    const complete = due.length > 0 && done === due.length;
+    allDone.hidden = !complete;
+    if (lastDone !== null && complete && lastDone < done) confetti();
     lastDone = done;
+  }
+
+  // Excused day: long press. Needs the network, unlike ticks.
+  async function toggleSkip(item) {
+    const habitId = Number(item.dataset.habit);
+    const skip = !item.classList.contains('is-skip');
+    const wasDone = item.classList.contains('is-done');
+    if (navigator.vibrate) navigator.vibrate(20);
+    function apply(skipped, done) {
+      if (item.classList.contains('is-done') !== done) addXp(done ? page.xp_per_check : -page.xp_per_check);
+      setState(item, done);
+      setSkipped(item, skipped);
+      updateSummary();
+    }
+    apply(skip, wasDone && !skip);
+    try {
+      const response = await fetch(page.toggle, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken },
+        body: JSON.stringify({ habit_id: habitId, date: page.date, skip: skip }),
+      });
+      const json = await response.json().catch(function () { return {}; });
+      if (!response.ok) throw new Error(json.error || ('Ошибка сервера (' + response.status + ')'));
+      pending.remove(habitId, page.date);
+      setQueued(item, false);
+      toast(skip ? 'Пропуск: этот день не считается.' : 'Пропуск снят.', 'info');
+    } catch (error) {
+      apply(!skip, wasDone);
+      toast(error.message === 'Failed to fetch' ? 'Пропуск можно отметить только онлайн.' : error.message);
+    }
   }
 
   async function send(item, done) {
@@ -188,8 +238,40 @@
     updateSummary();
   }
 
+  const LONG_PRESS_MS = 500;
+  let press = null;
+  let suppressClick = false;
+  let lastSkipAt = 0; // Android also fires contextmenu after a long press
+
   items.forEach(function (item) {
+    item.addEventListener('pointerdown', function (e) {
+      suppressClick = false;
+      if (e.button !== 0) return; // right click goes through contextmenu
+      press = {
+        x: e.clientX,
+        y: e.clientY,
+        timer: setTimeout(function () {
+          press = null;
+          suppressClick = true;
+          lastSkipAt = Date.now();
+          toggleSkip(item);
+        }, LONG_PRESS_MS),
+      };
+    });
+    ['pointerup', 'pointercancel', 'pointerleave', 'pointermove'].forEach(function (type) {
+      item.addEventListener(type, function (e) {
+        if (!press) return;
+        if (type === 'pointermove' && Math.hypot(e.clientX - press.x, e.clientY - press.y) < 10) return;
+        clearTimeout(press.timer);
+        press = null;
+      });
+    });
+    item.addEventListener('contextmenu', function (e) {
+      e.preventDefault(); // right click on a computer = skip
+      if (Date.now() - lastSkipAt > 800) toggleSkip(item);
+    });
     item.addEventListener('click', function () {
+      if (suppressClick) { suppressClick = false; return; }
       const done = item.getAttribute('aria-pressed') !== 'true';
       setState(item, done);
       updateSummary();
@@ -209,7 +291,8 @@
       const entry = queue[pending.key(item.dataset.habit, page.date)];
       setQueued(item, Boolean(entry));
       if (entry) setState(item, entry.done);
-      item.classList.toggle('is-hot', Number(item.querySelector('.today-streak b').textContent) >= 3);
+      const streakEl = item.querySelector('.today-streak b');
+      item.classList.toggle('is-hot', Boolean(streakEl) && Number(streakEl.textContent) >= 3);
     });
     updateSummary();
   }

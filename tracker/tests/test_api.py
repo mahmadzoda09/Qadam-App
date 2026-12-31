@@ -196,7 +196,7 @@ class PageTests(ApiTestCase):
     def test_invalid_month_is_404(self):
         self.assertEqual(self.client.get("/month/2026/13/").status_code, 404)
 
-    def test_month_page_uses_at_most_five_queries(self):
+    def test_month_page_uses_at_most_six_queries(self):
         for i in range(5):
             habit = Habit.objects.create(month=self.month, name=f"H{i}", order=i + 1)
             Check.objects.create(habit=habit, date=self.today.replace(day=1))
@@ -204,7 +204,8 @@ class PageTests(ApiTestCase):
         with CaptureQueriesContext(connection) as ctx:
             response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
-        self.assertLessEqual(len(ctx.captured_queries), 5)
+        # Constant, whatever the number of habits: 5 for the page + 1 for the month switcher.
+        self.assertLessEqual(len(ctx.captured_queries), 6)
         self.assertContains(response, 'id="page-data"')
 
     def test_months_list(self):
@@ -212,7 +213,8 @@ class PageTests(ApiTestCase):
         with CaptureQueriesContext(connection) as ctx:
             response = self.client.get(reverse("tracker:month_list"))
         self.assertEqual(response.status_code, 200)
-        self.assertLessEqual(len(ctx.captured_queries), 5)
+        # Constant, whatever the number of months: 5 for the page + 1 COUNT for pagination.
+        self.assertLessEqual(len(ctx.captured_queries), 6)
         self.assertEqual(len(response.context["months"]), 1)
 
     def test_pages_require_login(self):

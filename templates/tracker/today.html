@@ -16,14 +16,14 @@
     </div>
     {% if items %}
       <div class="today-score" aria-live="polite">
-        <span id="today-done">{{ done_count }}</span><small> / {{ items|length }}</small>
+        <span id="today-done">{{ done_count }}</span><small> / <span id="today-due">{{ due_count }}</span></small>
       </div>
     {% endif %}
   </header>
 
   {% if items %}
     <div class="bar-track today-bar" role="progressbar" aria-label="Выполнено за день" aria-valuemin="0"
-         aria-valuemax="{{ items|length }}" aria-valuenow="{{ done_count }}" id="today-progress">
+         aria-valuemax="{{ due_count }}" aria-valuenow="{{ done_count }}" id="today-progress">
       <div class="bar-fill" id="today-bar-fill" style="width: 0%"></div>
     </div>
   {% endif %}
@@ -75,12 +75,22 @@
     <ul class="today-list" id="today-list">
       {% for item in items %}
         <li>
-          <button type="button" class="today-item{% if item.done %} is-done{% endif %}" aria-pressed="{{ item.done|yesno:'true,false' }}"
-                  data-habit="{{ item.id }}" data-streak="{{ item.streak_before }}" style="--hc: {{ item.color }}">
+          <button type="button" class="today-item{% if item.done %} is-done{% endif %}{% if item.skipped %} is-skip{% endif %}{% if not item.planned %} is-off{% endif %}"
+                  aria-pressed="{{ item.done|yesno:'true,false' }}" data-habit="{{ item.id }}" data-streak="{{ item.streak_before }}"
+                  data-planned="{{ item.planned|yesno:'1,0' }}" data-due="{{ item.due|yesno:'1,0' }}" style="--hc: {{ item.color }}">
             <span class="today-emoji" aria-hidden="true">{{ item.emoji|default:"•" }}</span>
             <span class="today-body">
               <span class="today-name">{{ item.name }}</span>
-              <span class="today-meta muted"><span class="today-streak"><span class="streak-flame game-only" aria-hidden="true">🔥</span>Серия: <b>{% if item.done %}{{ item.streak_before|add:1 }}{% else %}{{ item.streak_before }}{% endif %}</b> дн.</span><span class="today-queued"><svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg>ждёт сети</span></span>
+              <span class="today-meta muted">
+                <span class="today-skip-note">Пропуск: день не считается</span>
+                {% if item.week %}
+                  <span class="today-week" data-done="{{ item.week.done }}">Неделя: <b>{% if item.done %}{{ item.week.done|add:1 }}{% else %}{{ item.week.done }}{% endif %}</b> из {{ item.week.target }}</span>
+                {% else %}
+                  <span class="today-streak"><span class="streak-flame game-only" aria-hidden="true">🔥</span>Серия: <b>{% if item.done %}{{ item.streak_before|add:1 }}{% else %}{{ item.streak_before }}{% endif %}</b> дн.</span>
+                {% endif %}
+                {% if not item.planned %}<span class="today-off-note">Сегодня не по плану</span>{% elif not item.is_daily %}<span class="today-sched">{{ item.schedule }}</span>{% endif %}
+                <span class="today-queued"><svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg>ждёт сети</span>
+              </span>
             </span>
             <span class="today-check" aria-hidden="true"><svg><use href="#i-check"/></svg></span>
           </button>
@@ -88,6 +98,7 @@
       {% endfor %}
     </ul>
     <p class="today-all-done panel" id="today-all-done" hidden>Все привычки на этот день отмечены. Отличная работа!</p>
+    <p class="today-hint muted small">Долгое нажатие на привычку — пропуск (болезнь, поездка): день не считается и не обрывает серию.</p>
   {% else %}
     <div class="panel empty-state">
       <div class="empty-emoji" aria-hidden="true">🗓️</div>

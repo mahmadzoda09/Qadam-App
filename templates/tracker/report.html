@@ -3,17 +3,14 @@
 {% block title %}Отчёт · {{ label }} · Qadam{% endblock %}
 {% block content %}
 <section class="month-header" aria-label="Месяц">
-  <div class="month-nav">
-    <a class="btn btn-icon no-print" href="{{ prev_url }}" aria-label="Предыдущий месяц"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></a>
-    <h1 class="month-title">Отчёт · {{ label }}</h1>
-    <a class="btn btn-icon no-print" href="{{ next_url }}" aria-label="Следующий месяц"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></a>
-  </div>
+  <h1 class="month-title">Отчёт · {{ label }}</h1>
   <div class="month-actions no-print">
     <a class="btn btn-outline" href="{% url 'tracker:month_detail' month.year month.month %}">Открыть трекер</a>
     <a class="btn btn-outline" href="{{ csv_url }}"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>Скачать CSV</a>
     <button type="button" class="btn btn-primary" id="print-report"><svg class="icon" aria-hidden="true"><use href="#i-print"/></svg>Печать / PDF</button>
   </div>
 </section>
+{% include "tracker/_month_pager.html" %}
 
 {% if not stats.habit_count %}
   <div class="panel empty-card">
