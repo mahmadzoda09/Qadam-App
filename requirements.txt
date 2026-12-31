@@ -1,5 +1,7 @@
 Django>=5.2,<6.0
 python-dotenv>=1.0
 dj-database-url>=2.1
+gunicorn>=23.0
+whitenoise>=6.7
 # For PostgreSQL, also install a driver:
 # psycopg[binary]>=3.2
